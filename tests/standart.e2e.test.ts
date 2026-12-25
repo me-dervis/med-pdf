@@ -1,0 +1,101 @@
+import { readFile } from 'node:fs/promises'
+import { join } from 'node:path'
+import { PDFDocument, PDFName, rgb, cmyk } from '@cantoo/pdf-lib'
+import { expect, test } from 'vitest'
+import { answers, button, dir, drawn, file, launch, page, shots, tool, values } from './harness'
+
+const start = async (name: string): Promise<void> => {
+  await page.getByRole('button', { name: /^(Araçlar|Birleştir, dönüştür)$/ }).click()
+  await page.getByLabel('Araç ara').fill(name)
+  await page.locator('.tool-card').filter({ has: page.getByText(name, { exact: true }) }).click()
+}
+async function sample(): Promise<Uint8Array> {
+  const p = await PDFDocument.create()
+  const s = p.addPage([400, 500])
+  s.drawText('Baski ornegi', { x: 40, y: 465, size: 18 })
+  s.drawRectangle({ x: 40, y: 300, width: 320, height: 150, color: rgb(0.8, 0.1, 0.1) })
+  s.drawRectangle({ x: 40, y: 100, width: 320, height: 150, color: cmyk(1, 0, 0, 0) })
+  s.setTrimBox(20, 20, 360, 460)
+  p.addJavaScript('a', 'app.alert(1)')
+  const c = p.context
+  const pcm = Buffer.alloc(8000 * 2 * 3)
+  for (let i = 0; i < pcm.length / 2; i++) pcm.writeInt16BE(Math.round(200 * Math.sin(i / 4)), i * 2)
+  s.node.set(PDFName.of('Annots'), c.obj([c.register(c.obj({ Type: 'Annot', Subtype: 'Sound', Rect: [0, 0, 20, 20], Sound: c.register(c.stream(pcm, { R: 8000, C: 1, B: 16, E: 'Signed' })) }))]))
+  return p.save()
+}
+const pixel = (y: number): Promise<number[]> => page.evaluate((k) => { const c = document.querySelector('.page canvas') as HTMLCanvasElement; return [...c.getContext('2d')!.getImageData(c.width / 2, Math.round(c.height * k), 1, 1).data].slice(0, 3) }, y)
+
+test('baskı önizleme: gri ve kalıplar ekranda değişir, kapanınca özgün renk döner; ses oynar ve kaydedilir', async () => {
+  await launch(await file('baski.pdf', await sample()))
+  await drawn(0)
+  const first = await pixel(0.25)
+  expect(first[0]).toBeGreaterThan(first[1] + 100)
+  await start('Baskı önizleme')
+  const panel = page.getByRole('complementary', { name: 'Baskı önizleme' })
+  await panel.getByLabel('Baskı sınırlarını göster').check()
+  await page.locator('.print-box.trim').first().waitFor()
+  await panel.getByLabel('Macenta (M)').uncheck()
+  await page.waitForTimeout(600)
+  const noM = await pixel(0.25)
+  expect(noM[1]).toBeGreaterThan(first[1] + 80)
+  await page.screenshot({ path: `${shots}/baski-onizleme.png` })
+  await panel.getByLabel('Gri tonlu').check()
+  await page.waitForTimeout(600)
+  const gray = await pixel(0.25)
+  expect(gray[0] === gray[1] && gray[1] === gray[2]).toBe(true)
+  // Kapatmadan başka panele geçince de özgün görünüm dönmeli.
+  await start('Ses ve video')
+  await page.waitForTimeout(600)
+  expect(await page.locator('.print-box').count()).toBe(0)
+  expect(await pixel(0.25)).toEqual(first)
+
+  const clips = page.getByRole('complementary', { name: 'Ses ve video' })
+  await clips.getByRole('button', { name: 'Oynat' }).click()
+  await page.waitForFunction(() => (document.querySelector('.side-panel audio') as HTMLAudioElement | null)?.currentTime! > 0.2)
+  expect(await page.evaluate(() => Math.round((document.querySelector('.side-panel audio') as HTMLAudioElement).duration))).toBe(3)
+  await page.screenshot({ path: `${shots}/ses-video.png` })
+  const out = join(dir, 'cikan.wav')
+  await answers({ save: out })
+  await clips.getByRole('button', { name: 'Kaydet' }).click()
+  await page.getByText('cikan.wav kaydedildi').waitFor()
+  expect((await readFile(out)).length).toBe(44 + 48000)
+}, 60_000)
+
+test('ön denetim, betik listesi ve PDF/A dönüşümü ekrandan; geri alınınca özgün belge', async () => {
+  await launch(await file('arsiv.pdf', await sample()))
+  await drawn(0)
+  await start('Ön denetim')
+  await page.locator('.tool-form').getByLabel('Neye göre').selectOption('a')
+  await button('Denetle', true).click()
+  await page.locator('.report').getByText('Belgede PDF/A tanımı yok').waitFor()
+  await page.screenshot({ path: `${shots}/on-denetim.png` })
+  await page.locator('.report').getByRole('button', { name: 'Kapat' }).click()
+  await start('JavaScript’i göster')
+  await page.getByText('1 JavaScript parçası').waitFor()
+  await page.getByText('çalışıyor').waitFor({ state: 'detached' })
+  await page.screenshot({ path: `${shots}/betikler.png` })
+  await page.locator('.report').getByRole('button', { name: 'Kapat' }).click()
+  await start('PDF/A’ya çevir')
+  await button('Çevir', true).click()
+  await page.locator('.report').getByText('PDF/A-2b oldu, ön denetimden geçti').waitFor({ timeout: 20_000 })
+  await page.screenshot({ path: `${shots}/pdfa.png` })
+  await page.locator('.report').getByRole('button', { name: 'Kapat' }).click()
+  const red = await pixel(0.25)
+  expect(red[0]).toBeGreaterThan(red[1] + 100)
+  await button('Geri al').first().click()
+  await start('JavaScript’i göster')
+  await page.getByText('1 JavaScript parçası').waitFor()
+}, 60_000)
+
+test('baskı sınırı, hedef ve XFA araçları', async () => {
+  const path = await file('kutu.pdf', await sample())
+  await launch(path)
+  await drawn(0)
+  const id = await page.evaluate(async (p) => (await (window as never as { medpdf: { openPaths(p: string[]): Promise<{ doc: { id: string } }[]> } }).medpdf.openPaths([p]))[0].doc.id, path)
+  expect(await tool('pageBox', id, values('pageBox', { box: 'bleed', inset: 2 }))).toMatchObject({ message: 'Baskı sınırı yazıldı' })
+  expect(await tool('addDest', id, { name: 'giris' }, { x: 10, y: 50, w: 0.1, h: 0.1 })).toMatchObject({ message: 'Hedef eklendi' })
+  expect(await tool('dests', id)).toMatchObject({ report: { title: '1 adlandırılmış hedef' } })
+  await expect(tool('xfa', id, values('xfa'))).rejects.toThrow('XFA verisi yok')
+  expect(await tool('dropScripts', id)).toMatchObject({ message: expect.stringContaining('silindi') })
+  expect(await tool('scripts', id)).toMatchObject({ report: { title: 'JavaScript yok' } })
+}, 60_000)

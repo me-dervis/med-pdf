@@ -1,0 +1,29 @@
+# v0.2.0 gibi bir etiket gönderilince üç platformu derler ve taslak sürüm oluşturur.
+# Taslak GitHub'da "Publish release" ile yayımlanınca kurulu uygulamalar güncellemeyi görür.
+name: Surum
+on:
+  push:
+    tags: ['v*']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, macos-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      # Kart kütüphanesi yalnızca makinenin kendi işlemcisi için kurulur; Intel Mac paketi için öteki de eklenir.
+      - if: runner.os == 'macOS'
+        run: npm install --no-save --force "@koromix/koffi-darwin-x64@$(node -p "require('koffi/package.json').version")"
+      - run: npm run typecheck
+      - run: npx vitest run tests/engine.test.ts tests/files.test.ts
+      - run: npx electron-vite build
+      - run: npx electron-builder --config electron-builder.config.cjs --publish always
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}

@@ -1,0 +1,13 @@
+node_modules/
+out/
+dist/
+test-results/
+*.log
+graphify-out/
+# Yerel çalışma dosyaları ve gerçek belgeler: depoya girmez
+.tasarim/
+.claude/
+/*.pdf
+# İç notlar
+/pdf-uygulamasi-plani.md
+/YAPILACAKLAR.md

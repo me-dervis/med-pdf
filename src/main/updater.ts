@@ -1,0 +1,50 @@
+import { app, type BrowserWindow } from 'electron'
+import updaterPkg from 'electron-updater'
+import { existsSync } from 'node:fs'
+import { join } from 'node:path'
+import type { UpdateState } from '../shared/types'
+
+const { autoUpdater } = updaterPkg
+const EVERY_MS = 6 * 60 * 60 * 1000
+let state: UpdateState = { phase: 'idle' }
+
+/** GitHub Releases notları HTML gelir; arayüze yalnızca düz metin gider. */
+const plainNotes = (n: unknown): string => {
+  const raw = Array.isArray(n) ? n.map((x: { note?: string | null }) => x.note ?? '').join('\n') : typeof n === 'string' ? n : ''
+  return raw.replace(/<li>/gi, '• ').replace(/<br\s*\/?>|<\/(p|li|h\d|ul)>/gi, '\n').replace(/<[^>]+>/g, '')
+    .replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&')
+    .replace(/\n{2,}/g, '\n').trim().slice(0, 4000)
+}
+
+export function setupUpdater(getWindow: () => BrowserWindow | undefined, automatic: () => boolean): void {
+  const set = (s: UpdateState): void => { state = s; getWindow()?.webContents.send('update:state', s) }
+  // app-update.yml yalnızca güncelleme kaynağı tanımlı sürümlerde pakete girer.
+  if (!app.isPackaged || !existsSync(join(process.resourcesPath, 'app-update.yml'))) { state = { phase: 'unsupported' }; return }
+  autoUpdater.autoDownload = true // kullanıcı elle denetlediğinde de bulunan sürüm iner
+  autoUpdater.autoInstallOnAppQuit = true
+  let version = ''
+  let notes = ''
+  autoUpdater.on('checking-for-update', () => { if (state.phase !== 'ready') set({ phase: 'checking' }) })
+  autoUpdater.on('update-not-available', () => set({ phase: 'current' }))
+  autoUpdater.on('update-available', (i) => {
+    version = i.version; notes = plainNotes(i.releaseNotes)
+    if (state.phase !== 'ready') set({ phase: 'downloading', version, notes, percent: 0 })
+  })
+  autoUpdater.on('download-progress', (p) => set({ phase: 'downloading', version, notes, percent: Math.round(p.percent) }))
+  autoUpdater.on('update-downloaded', () => set({ phase: 'ready', version, notes }))
+  autoUpdater.on('error', (e) => {
+    console.error(e)
+    set({ phase: 'error', message: /\b404\b/.test(String(e)) ? 'Güncelleme kaynağında yayımlanmış bir sürüm bulunamadı.' : 'Güncelleme alınamadı. İnternet bağlantını kontrol edip yeniden dene.' })
+  })
+  const look = (): void => { if (automatic()) void checkForUpdates() }
+  look()
+  setInterval(look, EVERY_MS)
+}
+
+export const updateState = (): UpdateState => state
+export async function checkForUpdates(): Promise<UpdateState> {
+  if (state.phase !== 'unsupported' && state.phase !== 'ready' && state.phase !== 'downloading')
+    await autoUpdater.checkForUpdates().catch(() => undefined) // hata, 'error' olayıyla arayüze ulaşır
+  return state
+}
+export function installUpdate(): void { if (state.phase === 'ready') autoUpdater.quitAndInstall(false, true) }
