@@ -8,7 +8,7 @@ import type { Attachment, CertInfo, DocState, Edit, OpenResult, Properties, Revo
 import { mark, OpenDocument } from './document'
 import { EngineError } from './engine-client'
 import { canOpenExternally, isPdfName, looksLikePdf, safeFileName, writeAtomic } from './files'
-import { preparePrint, printDocument } from './print'
+import { preparePrint, printDocument, printWithPreview } from './print'
 import { RecoveryStore } from './recovery'
 import { SettingsStore } from './settings'
 import { Context } from './tools/context'
@@ -373,7 +373,7 @@ handle('settings:set', (v: unknown) => { const s = store.set(v); tellRecent(); s
 handle('recent:clear', () => { store.clearRecent(); tellRecent() })
 handle('window:fullScreen', (on: boolean) => { if (!TEST) win!.setFullScreen(on === true) })
 handle('window:quit', () => win!.close())
-handle('doc:print', (id: string) => printDocument(need(id)))
+handle('doc:print', (id: string) => printDocument(need(id), win))
 handle('doc:render', (id: string, page: number, scale: number, crisp: boolean) => need(id).engine.call('render', page, scale, false, crisp === true))
 handle('doc:text', (id: string, page: number) => need(id).engine.call('text', page))
 handle('doc:marks', (id: string, page: number) => need(id).engine.call('marks', page))
@@ -494,4 +494,4 @@ handle('update:install', async () => {
   return true
 })
 
-if (TEST) Object.assign(globalThis, { medpdfTest: { docs, preparePrint } })
+if (TEST) Object.assign(globalThis, { medpdfTest: { docs, preparePrint, printWithPreview } })

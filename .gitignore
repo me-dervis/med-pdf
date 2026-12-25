@@ -1,6 +1,7 @@
 node_modules/
 out/
 dist/
+native/bin/
 test-results/
 *.log
 graphify-out/

@@ -10,12 +10,13 @@ module.exports = {
   productName: 'MED-PDF',
   directories: { output: 'dist', buildResources: 'build' },
   files: ['out/**', 'package.json', 'src/engine/fonts/OFL.txt', '!**/*.map', '!node_modules/@embedpdf/pdfium/dist/index.browser.js', '!node_modules/@fontsource-variable/**', '!node_modules/tesseract.js-core/tesseract-core{,-lstm,-simd,-relaxedsimd,-relaxedsimd-lstm}.*', '!node_modules/tesseract.js-core/*.wasm.js', '!node_modules/@tesseract.js-data/*/4.0.0/**', '!node_modules/react/**', '!node_modules/react-dom/**'],
+  beforePack: ({ electronPlatformName }) => { if (electronPlatformName === 'win32') require('./native/derle.cjs')() },
   asarUnpack: ['node_modules/@embedpdf/pdfium/dist/pdfium.wasm', 'node_modules/@koromix/**'],
   // Başka bir program MED-PDF.exe'yi kendi kodunu çalıştırmak için kullanamasın. Otomatik testler hata ayıklama kapısını ister.
   electronFuses: { runAsNode: false, enableNodeOptionsEnvironmentVariable: false, enableNodeCliInspectArguments: process.env.MEDPDF_DENEME === '1', enableEmbeddedAsarIntegrityValidation: true, onlyLoadAppFromAsar: true },
   electronLanguages: ['tr', 'en-US'],
   publish: owner && repo ? { provider: 'github', owner, repo } : null,
-  win: { target: [{ target: 'nsis', arch: ['x64'] }], artifactName: 'MED-PDF-Kurulum-${version}.${ext}' },
+  win: { extraResources: [{ from: 'native/bin/medpdf-yazdir.exe', to: 'medpdf-yazdir.exe' }], target: [{ target: 'nsis', arch: ['x64'] }], artifactName: 'MED-PDF-Kurulum-${version}.${ext}' },
   nsis: {
     oneClick: false, perMachine: false, allowToChangeInstallationDirectory: true, installerLanguages: ['tr_TR', 'en_US'],
     include: 'build/installer.nsh', installerSidebar: 'build/installerSidebar.bmp', uninstallerSidebar: 'build/installerSidebar.bmp',
