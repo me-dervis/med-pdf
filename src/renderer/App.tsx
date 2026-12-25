@@ -676,7 +676,7 @@ export function App() {
         setNaming(null)
       }} />}
       <PaperFilter settings={settings} />
-      {showUpdate && <UpdateDialog state={update} version={env.version} onClose={() => setShowUpdate(false)}
+      {showUpdate && <UpdateDialog state={update} version={env.version} automatic={settings?.autoUpdate ?? true} onClose={() => setShowUpdate(false)}
         onCheck={() => void run(async () => setUpdate(await api.checkUpdate()))}
         onInstall={() => void run(async () => { await api.installUpdate() })} />}
     </div>

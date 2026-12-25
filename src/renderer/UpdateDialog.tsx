@@ -1,8 +1,8 @@
 import type { UpdateState } from '../shared/types'
 import { Modal } from './Modal'
 
-export function UpdateDialog({ state, version, onClose, onCheck, onInstall }: {
-  state: UpdateState; version: string; onClose(): void; onCheck(): void; onInstall(): void
+export function UpdateDialog({ state, version, automatic, onClose, onCheck, onInstall }: {
+  state: UpdateState; version: string; automatic: boolean; onClose(): void; onCheck(): void; onInstall(): void
 }) {
   const next = 'version' in state ? state.version : null
   const title = { idle: 'Güncellemeler', checking: 'Güncelleme aranıyor', current: 'MED-PDF güncel', unsupported: 'Güncelleme kaynağı tanımlı değil',
@@ -16,7 +16,7 @@ export function UpdateDialog({ state, version, onClose, onCheck, onInstall }: {
       <div className="update-body">
         <h2>{title}</h2>
         {state.phase === 'unsupported' && <p>Bu kopya bir GitHub deposuna bağlı değil. Yeni sürümleri elle kurman gerekir.</p>}
-        {(state.phase === 'current' || state.phase === 'idle') && <p>Kurulu sürüm {version}. Yeni sürüm çıkınca kendiliğinden indirilir.</p>}
+        {(state.phase === 'current' || state.phase === 'idle') && <p>Kurulu sürüm {version}. {automatic ? 'Yeni sürüm çıkınca kendiliğinden indirilir.' : 'Kendiliğinden güncelleme kapalı; yeni sürümü görmek için şimdi denetle.'}</p>}
         {state.phase === 'error' && <p>{state.message}</p>}
         {state.phase === 'downloading' && (
           <><progress max={100} value={state.percent} aria-label="İndirme" /><p>Yüzde {state.percent}. İndirme sürerken çalışmaya devam edebilirsin.</p></>

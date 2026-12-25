@@ -129,3 +129,21 @@ test('yinele, belge özellikleri, not yazarı, son dosyalar ve son oturum', asyn
   await button('Menü', true).click()
   await expect.poll(() => page.locator('.menu button').filter({ hasText: 'Son dosyalar' }).isDisabled()).toBe(true)
 })
+
+test('güncelleme penceresi, kendiliğinden güncelleme kapalıyken bunu söyler', async () => {
+  await launch()
+  await button('Güncelleme', true).click()
+  await page.getByText('Güncelleme kaynağı tanımlı değil').waitFor() // açılış durumu okundu
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('update:state', { phase: 'current' }))
+  await page.getByText('Yeni sürüm çıkınca kendiliğinden indirilir.').waitFor()
+  await button('Kapat', true).last().click()
+
+  await menu('Tercihler')
+  await page.getByLabel('Güncellemeleri kendiliğinden indir').uncheck()
+  await button('Kaydet', true).click()
+  await page.locator('.preferences').waitFor({ state: 'detached' })
+  await button('Güncelleme', true).click()
+  await page.getByText('Kendiliğinden güncelleme kapalı').waitFor()
+  expect(await page.getByText('kendiliğinden indirilir').count()).toBe(0)
+  await page.screenshot({ path: `${shots}/guncelleme-kapali.png` })
+})
