@@ -23,47 +23,14 @@ export function zip(files: [string, string | Uint8Array][]): Uint8Array {
   end.writeUInt32LE(0x06054b50, 0); end.writeUInt16LE(files.length, 8); end.writeUInt16LE(files.length, 10); end.writeUInt32LE(size, 12); end.writeUInt32LE(at, 16)
   return Buffer.concat([...parts, ...dir, end])
 }
-const esc = (s: string): string => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
-const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
-const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
-const rels = (list: [string, string, string][]): string => `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map(([id, type, to]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${to}"/>`).join('')}</Relationships>`
-const types = (over: [string, string][]): string => `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/>${over.map(([p, t]) => `<Override PartName="/${p}" ContentType="application/vnd.openxmlformats-officedocument.${t}+xml"/>`).join('')}</Types>`
-const tw = (pt: number): number => Math.round(pt * 20)
-const emu = (pt: number): number => Math.round(pt * 12700)
-const pic = (id: number, rel: string, w: number, h: number, x = 0, y = 0): string => `<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="Resim ${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${w}" cy="${h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>`
-
-export function docx(pages: Layout[]): Uint8Array {
-  const media: Uint8Array[] = []
-  const first = pages[0]
-  const xs = pages.flatMap((p) => p.blocks.filter((b) => b.kind !== 'image').map((b) => b.x))
-  const margin = Math.min(90, Math.max(28, xs.length ? Math.min(...xs) : 56))
-  const room = first.width - 2 * margin
-  const run = (s: Span): string => `<w:r><w:rPr>${s.bold ? '<w:b/>' : ''}${s.italic ? '<w:i/>' : ''}${s.color !== '000000' ? `<w:color w:val="${s.color}"/>` : ''}<w:sz w:val="${Math.max(2, Math.round(s.size * 2))}"/></w:rPr><w:t xml:space="preserve">${esc(s.text)}</w:t></w:r>`
-  const block = (b: Block): string => {
-    if (b.kind === 'para') {
-      const indent = b.align === 'left' && b.x - margin > 12 ? `<w:ind w:left="${tw(Math.min(b.x - margin, room * 0.7))}"/>` : ''
-      return `<w:p><w:pPr>${b.level ? `<w:pStyle w:val="Heading${b.level}"/>` : ''}<w:spacing w:after="${tw(Math.min(12, b.lines[0].size * 0.5))}"/>${indent}${b.align === 'left' ? '' : `<w:jc w:val="${b.align}"/>`}</w:pPr>${b.spans.map(run).join('')}</w:p>`
-    }
-    if (b.kind === 'table') {
-      const s = Math.min(1, room / b.widths.reduce((x, y) => x + y, 0))
-      const w = b.widths.map((x) => tw(x * s))
-      return `<w:tbl><w:tblPr><w:tblW w:w="${w.reduce((x, y) => x + y, 0)}" w:type="dxa"/><w:tblBorders>${['top', 'left', 'bottom', 'right', 'insideH', 'insideV'].map((k) => `<w:${k} w:val="single" w:sz="4" w:space="0" w:color="BFBFBF"/>`).join('')}</w:tblBorders></w:tblPr><w:tblGrid>${w.map((x) => `<w:gridCol w:w="${x}"/>`).join('')}</w:tblGrid>${b.rows.map((r) =>
-        `<w:tr>${r.map((c, i) => `<w:tc><w:tcPr><w:tcW w:w="${w[i]}" w:type="dxa"/></w:tcPr><w:p><w:r><w:rPr><w:sz w:val="20"/></w:rPr><w:t xml:space="preserve">${esc(c)}</w:t></w:r></w:p></w:tc>`).join('')}</w:tr>`).join('')}</w:tbl><w:p/>`
-    }
-    media.push(b.png)
-    const k = Math.min(1, room / b.w, (first.height - 2 * margin - 40) / b.h)
-    const [w, h, id] = [emu(b.w * k), emu(b.h * k), media.length]
-    return `<w:p><w:r><w:drawing><wp:inline distT="0" distB="0" distL="0" distR="0"><wp:extent cx="${w}" cy="${h}"/><wp:docPr id="${id}" name="Resim ${id}"/><a:graphic><a:graphicData uri="http://schemas.openxmlformats.org/drawingml/2006/picture">${pic(id, `i${id}`, w, h)}</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>`
-  }
-  const body = pages.map((p, i) => (i ? '<w:p><w:r><w:br w:type="page"/></w:r></w:p>' : '') + p.blocks.map(block).join('')).join('')
-  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
-  const doc = `${XML}<w:document ${W} xmlns:r="${REL}" xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing" xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main"><w:body>${body}<w:sectPr><w:pgSz w:w="${tw(first.width)}" w:h="${tw(first.height)}"${first.width > first.height ? ' w:orient="landscape"' : ''}/><w:pgMar w:top="${tw(margin)}" w:right="${tw(margin)}" w:bottom="${tw(margin)}" w:left="${tw(margin)}" w:header="0" w:footer="0" w:gutter="0"/></w:sectPr></w:body></w:document>`
-  const styles = `${XML}<w:styles ${W}><w:docDefaults><w:rPrDefault><w:rPr><w:rFonts w:ascii="Arial" w:hAnsi="Arial" w:cs="Arial"/><w:sz w:val="22"/></w:rPr></w:rPrDefault></w:docDefaults><w:style w:type="paragraph" w:default="1" w:styleId="Normal"><w:name w:val="Normal"/></w:style>${[1, 2, 3].map((n) => `<w:style w:type="paragraph" w:styleId="Heading${n}"><w:name w:val="heading ${n}"/><w:basedOn w:val="Normal"/><w:next w:val="Normal"/><w:pPr><w:keepNext/><w:outlineLvl w:val="${n - 1}"/></w:pPr></w:style>`).join('')}</w:styles>`
-  return zip([['[Content_Types].xml', types([['word/document.xml', 'wordprocessingml.document.main'], ['word/styles.xml', 'wordprocessingml.styles']])],
-    ['_rels/.rels', rels([['r1', 'officeDocument', 'word/document.xml']])], ['word/document.xml', doc], ['word/styles.xml', styles],
-    ['word/_rels/document.xml.rels', rels([['s', 'styles', 'styles.xml'], ...media.map((_, i): [string, string, string] => [`i${i + 1}`, 'image', `media/i${i + 1}.png`])])],
-    ...media.map((b, i): [string, Uint8Array] => [`word/media/i${i + 1}.png`, b])])
-}
+export const esc = (s: string): string => s.replace(/[\u0000-\u0008\u000b\u000c\u000e-\u001f\ufffe\uffff]/g, '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;')
+export const XML = '<?xml version="1.0" encoding="UTF-8" standalone="yes"?>\n'
+export const REL = 'http://schemas.openxmlformats.org/officeDocument/2006/relationships'
+export const rels = (list: [string, string, string][]): string => `${XML}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map(([id, type, to]) => `<Relationship Id="${id}" Type="${REL}/${type}" Target="${to}"/>`).join('')}</Relationships>`
+export const types = (over: [string, string][]): string => `${XML}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/><Default Extension="jpg" ContentType="image/jpeg"/>${over.map(([p, t]) => `<Override PartName="/${p}" ContentType="application/vnd.openxmlformats-officedocument.${t}+xml"/>`).join('')}</Types>`
+export const tw = (pt: number): number => Math.round(pt * 20)
+export const emu = (pt: number): number => Math.round(pt * 12700)
+export const pic = (id: number, rel: string, w: number, h: number, x = 0, y = 0): string => `<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:nvPicPr><pic:cNvPr id="${id}" name="Resim ${id}"/><pic:cNvPicPr/></pic:nvPicPr><pic:blipFill><a:blip r:embed="${rel}"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill><pic:spPr><a:xfrm><a:off x="${x}" y="${y}"/><a:ext cx="${w}" cy="${h}"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></pic:spPr></pic:pic>`
 
 /** "1.234,56" gibi metinleri sayıya çevirir. Kimlik ve telefon numarası gibi uzun ya da sıfırla başlayan diziler yazı kalır. */
 export function numberOf(s: string, comma: boolean): { value: number; percent: boolean; digits: number } | null {

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto'
 import { stat } from 'node:fs/promises'
 import { MAX_HITS, type FindOptions } from '../shared/match'
+import { assemble, type Applied } from '../shared/engine-wire'
 import type { Attachment, DocInfo, DocState, Edit, NoteItem, RawSignature, RevocationMode, SearchHit, SignatureReport, SignRequest } from '../shared/types'
 import { EngineClient } from './engine-client'
 import { writeAtomic } from './files'
@@ -76,13 +77,11 @@ export class OpenDocument {
     return this.exclusive(async () => {
       const before = this.version
       try {
-        await this.engine.call('edit', e)
-        this.bytes = await this.engine.call<Uint8Array>('save', !full)
-        if (full) await this.engine.call('open', this.bytes, this.password)
-        this.info = await this.engine.call<DocInfo>('info')
+        const next = await this.engine.call<Applied>('apply', e, full)
+        this.bytes = assemble(before.bytes, next)
+        this.info = next.info
       } catch (err) {
         // Yarım kalmış değişiklik motorda kalmasın.
-        this.bytes = before.bytes
         this.engine.kill()
         throw err
       }

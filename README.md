@@ -72,7 +72,7 @@ Paketlenmiş kopyayı denemek için: `MEDPDF_APP=dist/win-unpacked/resources/app
 
 Kurulu uygulamalar açılışta ve 6 saatte bir denetler, yeni sürümü indirir ve kurmayı önerir. Depo herkese açık olmalıdır. Güncelleme kaynağı derleme sırasında `GITHUB_REPOSITORY=sahip/depo` değişkeninden alınır; bu değişken olmadan derlenen kopya kendini güncelleyemez.
 
-İmzalama: macOS'ta otomatik güncelleme için Apple Developer sertifikası şarttır. Windows'ta sertifika yoksa SmartScreen ilk kurulumda uyarı gösterir.
+İmzalama: macOS'ta kendiliğinden kurulum için Apple Developer sertifikası şarttır. Sertifikasız sürüm yeni kurulum dosyasını indirir, SHA-512 özetini denetler ve açar; simgeyi Uygulamalar klasörüne kullanıcı sürükler. Windows'ta sertifika yoksa SmartScreen ilk kurulumda uyarı gösterir.
 
 ## Lisans
 

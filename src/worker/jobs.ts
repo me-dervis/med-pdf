@@ -13,8 +13,9 @@ import { preflight, toPdfA } from './standards'
 import { drawing, setLayers } from './drawing'
 import { addField, removeField } from './forms'
 import { searchFolder } from './folder-search'
-import { ocr, textless } from './ocr'
-import { readScan, scannedPages } from './scan-edit'
+import { textless } from './ocr'
+import { commonFont, scannedPages } from './scan-edit'
+import { scanCut, scanDraw, scanLift, scanOcr, scanOpen } from './scan-session'
 import { embed, overlay } from './overlay'
 
 export type Progress = (text: string, percent: number) => void
@@ -99,20 +100,22 @@ export async function merge(env: Env, files: Source[], marks: boolean): Promise<
   })
 }
 
+/** Açık belgenin seçilen sayfalarından yeni belge. */
+export const cut = async (env: Env, src: PdfDocument, pages: number[]): Promise<Uint8Array> => using(env.m, await fresh(env.m), '', (d) => {
+  d.withMem(pages.length * 4, (p) => {
+    pages.forEach((n, k) => d.view().setInt32(p + k * 4, n, true))
+    if (!d.m.FPDF_ImportPagesByIndex(d.doc, src.doc, p, pages.length, 1)) throw new PdfError('FAILED', 'Sayfalar ayrılamadı.')
+  })
+  d.m.FPDFPage_Delete(d.doc, 0)
+  return d.save(false)
+})
 export async function split(env: Env, bytes: Uint8Array, password: string, parts: number[][]): Promise<Uint8Array[]> {
   bytes = await loosen(env, bytes, password)
   return using(env.m, bytes, password, async (src) => {
     const out: Uint8Array[] = []
     for (const [i, pages] of parts.entries()) {
       env.progress(`${i + 1}. parça`, (100 * i) / parts.length)
-      out.push(await using(env.m, await fresh(env.m), '', (d) => {
-        d.withMem(pages.length * 4, (p) => {
-          pages.forEach((n, k) => d.view().setInt32(p + k * 4, n, true))
-          if (!d.m.FPDF_ImportPagesByIndex(d.doc, src.doc, p, pages.length, 1)) throw new PdfError('FAILED', 'Sayfalar ayrılamadı.')
-        })
-        d.m.FPDFPage_Delete(d.doc, 0)
-        return d.save(false)
-      }))
+      out.push(await cut(env, src, pages))
     }
     return out
   })
@@ -202,7 +205,7 @@ export const info = (env: Env, bytes: Uint8Array, password: string): unknown => 
 
 export const JOBS: Record<string, Job> = {
   overlay: (_: Env, ...a: Parameters<typeof overlay>) => overlay(...a),
-  imagesToPdf, textToPdf, merge, split, splitBySize, nup, sanitize, edits, info, exportText, exportImages, extractImages, ocr, textless, readScan, scannedPages,
+  imagesToPdf, textToPdf, merge, split, splitBySize, nup, sanitize, edits, info, exportText, exportImages, extractImages, textless, scannedPages, commonFont: (_: Env, pages: Parameters<typeof commonFont>[0]) => commonFont(pages), scanOpen, scanCut, scanOcr, scanLift, scanDraw,
   exportNotes, importNotes, exportForm, readForm, formValues, searchFolder, addField, removeField, drawing, setLayers, compare, preflight, toPdfA, media, scripts, xfa, dests, addDest,
   loosen, resize, onePage, booklet, layerFrom, wash, blankPages, dropSignatures, dropImages, dropNotes, unlockForm, repair, headline, splitPhotos, fullInfo
 } as Record<string, Job>

@@ -66,7 +66,7 @@ test('notlar: vurgu, çizim, yapışkan not, metin, damga; düzenle, taşı, sil
   await button('Geri al').click()
   await expect.poll(() => notes().count()).toBe(5)
   await button('Kaydet', true).click()
-  await page.getByText('Kaydedildi').waitFor()
+  await page.getByText('Kaydedildi', { exact: true }).waitFor()
   expect((await kinds(f)).sort()).toEqual(['/FreeText', '/Highlight', '/Ink', '/Stamp', '/Text'])
 })
 
@@ -97,7 +97,7 @@ test('form: art arda doldurulur, kaydetmeden önce son alan da belgeye geçer', 
   await page.screenshot({ path: `${shots}/form.png` })
   await box('soyad').fill('Işıklı')
   await button('Kaydet', true).click() // alandan çıkmadan
-  await page.getByText('Kaydedildi').waitFor()
+  await page.getByText('Kaydedildi', { exact: true }).waitFor()
   let saved = (await PDFDocument.load(await readFile(f))).getForm()
   expect(saved.getTextField('ad').getText()).toBe('Çağrı')
   expect(saved.getTextField('soyad').getText()).toBe('Işıklı')
@@ -229,7 +229,7 @@ test('araç çubuğu: form işaretleri, açıklama, çok noktalı şekiller, met
   await page.locator('.tab').first().click()
   await drawn(0)
   await button('Kaydet', true).click()
-  await page.getByText('Kaydedildi').waitFor()
+  await page.getByText('Kaydedildi', { exact: true }).waitFor()
   const count = (await kinds(f)).reduce<Record<string, number>>((m, k) => ({ ...m, [k]: (m[k] ?? 0) + 1 }), {})
   expect(count).toEqual({ '/Stamp': 5, '/Line': 1, '/FreeText': 2, '/Polygon': 2, '/PolyLine': 1, '/Caret': 2, '/StrikeOut': 1, '/FileAttachment': 1, '/Ink': 1 })
 })

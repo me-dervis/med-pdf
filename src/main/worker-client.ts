@@ -1,5 +1,7 @@
 import { utilityProcess, type UtilityProcess } from 'electron'
+import { constants, setPriority } from 'node:os'
 import { join } from 'node:path'
+import type { Helper } from './crew'
 import { wasmPath } from './engine-client'
 
 let report: (p: { text: string; percent: number }) => void = () => undefined
@@ -10,6 +12,27 @@ export const cancelWork = (): void => { for (const stop of [...running]) stop() 
 export const stoppable = (stop: () => void): (() => void) => { running.add(stop); return () => running.delete(stop) }
 export const tell = (text: string, percent: number): void => report({ text, percent })
 export class Cancelled extends Error { constructor() { super('İşlem durduruldu.') } }
+
+/** Art arda iş gönderilen süreç; dil verisi ve açık belge iki iş arasında kalır. Bilgisayar kullanılabilir kalsın diye düşük öncelikle çalışır. */
+export function helper(): Helper {
+  const child = utilityProcess.fork(join(import.meta.dirname, 'worker.js'), [wasmPath], { serviceName: 'MED-PDF okuma', stdio: 'inherit' })
+  let dead = false
+  let waiting: { resolve(v: never): void; reject(e: Error): void } | undefined
+  const answer = (fn: (w: NonNullable<typeof waiting>) => void): void => { const w = waiting; waiting = undefined; if (w) fn(w) }
+  const gone = (): void => { dead = true; answer((w) => w.reject(new Error('Bu sayfada okuma beklenmedik şekilde durdu.'))) }
+  child.once('spawn', () => { try { if (child.pid) setPriority(child.pid, constants.priority.PRIORITY_BELOW_NORMAL) } catch { /* öncelik değişmese de iş sürer */ } })
+  child.on('message', (m: { result?: never; error?: string; progress?: unknown }) => { if (!m.progress) answer((w) => m.error ? w.reject(new Error(m.error)) : w.resolve(m.result as never)) })
+  child.once('exit', gone)
+  return {
+    get dead() { return dead },
+    call: <T>(op: string, ...args: unknown[]) => new Promise<T>((resolve, reject) => {
+      if (dead) return reject(new Error('Okuma süreci kapalı.'))
+      waiting = { resolve, reject }
+      child.postMessage({ op, args })
+    }),
+    fire() { gone(); child.kill() }
+  }
+}
 
 /** Uzun işi ayrı bir süreçte yapar. Süreç çökerse yalnızca o iş başarısız olur. */
 export function work<T>(op: string, ...args: unknown[]): Promise<T> {

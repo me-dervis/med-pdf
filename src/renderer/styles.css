@@ -292,6 +292,7 @@ select.field option { color: #111; background: #fff; }
 .sheet.new { left: 78px; top: 88px; background: #fff; rotate: 3deg; animation: land .5s cubic-bezier(.2, .8, .2, 1); }
 @keyframes land { from { translate: 60px -50px; rotate: 14deg; opacity: 0; } }
 .update-body { display: flex; flex-direction: column; padding: 28px; }
+.update-body ol { margin: 10px 0 0; padding-left: 20px; list-style: decimal; font-weight: 400; line-height: 1.6; }
 .update-body .actions { margin-top: auto; padding-top: 24px; }
 .notes { margin-top: 18px; max-height: 170px; overflow: auto; }
 .notes h3 { font-size: 14px; font-weight: 600; }
@@ -459,6 +460,8 @@ progress::-webkit-progress-value { background: var(--primary); }
 /* Teknik çizim */
 .tech { position: absolute; inset: 0; z-index: 1; pointer-events: none; }
 .tech.measuring { z-index: 3; pointer-events: auto; cursor: crosshair; touch-action: none; user-select: none; }
+/* PDF Düzenle açıkken de kılavuzlar tutulabilsin. */
+:has(> .edit-layer) > .tech { z-index: 3; }
 .tech svg { position: absolute; inset: 0; overflow: visible; }
 .measured path { fill: none; stroke: #b0281e; stroke-width: 2; }
 .measured .filled { fill: #b0281e1f; }
@@ -577,3 +580,10 @@ progress::-webkit-progress-value { background: var(--primary); }
 .scan-bar progress { width: 160px; accent-color: var(--accent); }
 .scan-bar strong { display: block; color: var(--ink); }
 .edit-empty { position: absolute; top: 12px; left: 12px; right: 12px; width: fit-content; margin: auto; padding: 8px 12px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); border-radius: 8px; }
+.split { display: inline-flex; flex: none; align-items: center; }
+.split-arrow { display: grid; place-items: center; width: 20px; height: 34px; margin-left: 1px; border-radius: 6px; }
+.split-arrow:hover, .split-arrow[aria-expanded='true'] { background: var(--hover); }
+.split-arrow .icon { width: 13px; height: 13px; }
+/* Araç çubuğu yana kayabildiği için menü ona göre değil pencereye göre durur. */
+.split-menu { position: fixed; z-index: 30; }
+.split-menu > .menu { position: static; min-width: 230px; }

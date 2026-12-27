@@ -2,6 +2,7 @@ import { init, type WrappedPdfiumModule } from '@embedpdf/pdfium'
 import { layout, textOf } from '../worker/layout'
 import type { Attachment, Bitmap, DocInfo, EditPage, Edit, NoteItem, OutlineItem, PageLink, PageMarks, Properties, RawSignature, ReadBlock, Rect, SearchHit, TextLine, TextRun } from '../shared/types'
 import { readDetails, type FieldDetails } from './field-details'
+import { collect, openSource } from './file-io'
 import { contentEdit, links, webLinks } from './content'
 import { editPage } from './blocks'
 import { lineAt } from './text-edit'
@@ -34,10 +35,14 @@ const MAX_PIXELS = 40_000_000
 /** Bellek büyüyünce dizi yenilenir; bu yüzden her kullanımda modülden okunur. */
 const heap = (m: WrappedPdfiumModule): Uint8Array => (m.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8
 
+let starved = false
+/** PDFium bellek bulamadığı için mi durdu? */
+export const outOfMemory = (): boolean => starved
+
 let modulePromise: Promise<WrappedPdfiumModule> | undefined
 
 export function loadPdfium(wasm: Uint8Array): Promise<WrappedPdfiumModule> {
-  modulePromise ??= init({ wasmBinary: wasm.slice().buffer } as never).then((m) => {
+  modulePromise ??= init({ wasmBinary: wasm.slice().buffer, printErr: (text: string) => { starved ||= /enlarge memory|grow the heap/.test(text); console.error(text) } } as never).then((m) => {
     m.PDFiumExt_Init()
     return m
   })
@@ -80,7 +85,7 @@ export class PdfDocument {
   private constructor(
     readonly m: WrappedPdfiumModule,
     readonly doc: number,
-    private dataPtr: number,
+    private file: NonNullable<ReturnType<typeof openSource>>,
     private formInfo: number,
     readonly form: number,
     private password: string
@@ -89,28 +94,33 @@ export class PdfDocument {
   private dots = new Map<string, { dot: Dotted | null; drawn?: Drawn | null }>()
 
   static open(m: WrappedPdfiumModule, bytes: Uint8Array, password = ''): PdfDocument {
-    const ptr = m.pdfium.wasmExports.malloc(bytes.length)
-    if (!ptr) throw new PdfError('FAILED', 'Bu dosya için yeterli bellek yok.')
-    heap(m).set(bytes, ptr)
-    const doc = m.FPDF_LoadMemDocument(ptr, bytes.length, password)
+    const file = openSource(m, bytes)
+    if (!file) throw new PdfError('FAILED', 'Bu dosya için yeterli bellek yok.')
+    const doc = m.FPDF_LoadCustomDocument(file.ptr, password)
     if (!doc) {
       const code = m.FPDF_GetLastError()
-      m.pdfium.wasmExports.free(ptr)
+      file.release()
       if (code === 4) throw new PdfError('PASSWORD', 'Bu PDF parolayla korunuyor.')
       if (code === 5) throw new PdfError('INVALID', 'Bu PDF desteklenmeyen bir şifreleme kullanıyor.')
       throw new PdfError('INVALID', 'Dosya geçerli bir PDF değil ya da onarılamayacak kadar hasarlı.')
     }
     const info = m.PDFiumExt_OpenFormFillInfo()
     const form = m.PDFiumExt_InitFormFillEnvironment(doc, info)
-    return new PdfDocument(m, doc, ptr, info, form, password)
+    return new PdfDocument(m, doc, file, info, form, password)
   }
 
   close(): void {
     if (this.form) this.m.PDFiumExt_ExitFormFillEnvironment(this.form)
     this.m.PDFiumExt_CloseFormFillInfo(this.formInfo)
     this.m.FPDF_CloseDocument(this.doc)
-    this.free(this.dataPtr)
+    this.file.release()
   }
+
+  private added = 0
+  /** Belgenin açıldığı baytlar. */
+  get source(): Uint8Array { return this.file.source.bytes }
+  /** Belge kapanana dek bellekte kalan veri: okunan görüntüler ve eklenenler. */
+  get held(): number { return this.file.source.read + this.added }
 
   // --- bellek yardımcıları (annotations.ts de kullanır)
 
@@ -129,7 +139,7 @@ export class PdfDocument {
   }
   /** Bellekten kopya. */
   bytes(p: number, n: number): Uint8Array { return heap(this.m).slice(p, p + n) }
-  withBytes<T>(b: Uint8Array, fn: (p: number) => T): T { return this.withMem(b.length, (p) => { heap(this.m).set(b, p); return fn(p) }) }
+  withBytes<T>(b: Uint8Array, fn: (p: number) => T): T { this.added += b.length; return this.withMem(b.length, (p) => { heap(this.m).set(b, p); return fn(p) }) }
   withUtf16<T>(s: string, fn: (p: number) => T): T {
     return this.withMem((s.length + 1) * 2, (p) => {
       const v = this.view()
@@ -218,8 +228,9 @@ export class PdfDocument {
   }
 
   /** `crisp`: ekrandaki okuma görünümü. Yazılar ekranın alt noktalarıyla (LCD) çizilir; taranmış sayfa iki kat noktayla çizilip küçültülür. */
-  render(index: number, scale: number, printing = false, crisp = false, bare = false): Bitmap {
+  render(index: number, scale: number, printing = false, crisp = false, bare = false, before?: (page: number) => void): Bitmap {
     return this.withPage(index, (page) => {
+      before?.(page)
       const pw = this.m.FPDF_GetPageWidthF(page)
       const ph = this.m.FPDF_GetPageHeightF(page)
       const s = Math.min(scale, Math.sqrt(MAX_PIXELS / Math.max(pw * ph, 1)))
@@ -660,16 +671,19 @@ export class PdfDocument {
   }
 
   /** Artımlı kayıt özgün baytlara dokunmaz (imzalar korunur); tam kayıt silinen içeriği dosyadan atar. */
-  save(incremental: boolean): Uint8Array { return PdfDocument.saved(this.m, this.doc, incremental) }
+  save(incremental: boolean): Uint8Array {
+    // Kaydın kendisi de dosyayı baştan sona okur; onlar bellekte kalmaz.
+    const { read } = this.file.source
+    try { return PdfDocument.saved(this.m, this.doc, incremental) } finally { this.file.source.read = read }
+  }
+  /** Artımlı kaydın yalnızca özgün baytlardan sonrası; özgün baytlar olduğu gibi yazılmadıysa null. */
+  saveTail(): Uint8Array | null {
+    const { read } = this.file.source
+    try { return collect(this.m, (w) => !!this.m.FPDF_SaveAsCopy(this.doc, w, SAVE_INCREMENTAL), this.source) } finally { this.file.source.read = read }
+  }
   static saved(m: WrappedPdfiumModule, doc: number, incremental = false): Uint8Array {
-    const w = m.PDFiumExt_OpenFileWriter()
-    try {
-      if (!m.FPDF_SaveAsCopy(doc, w, incremental ? SAVE_INCREMENTAL : SAVE_FULL))
-        throw new PdfError('FAILED', 'PDF oluşturulamadı.')
-      const size = m.PDFiumExt_GetFileWriterSize(w)
-      const p = m.pdfium.wasmExports.malloc(Math.max(size, 1))
-      if (!p) throw new PdfError('FAILED', 'Bellek yetersiz.')
-      try { m.PDFiumExt_GetFileWriterData(w, p, size); return heap(m).slice(p, p + size) } finally { m.pdfium.wasmExports.free(p) }
-    } finally { m.PDFiumExt_CloseFileWriter(w) }
+    const out = collect(m, (w) => !!m.FPDF_SaveAsCopy(doc, w, incremental ? SAVE_INCREMENTAL : SAVE_FULL))
+    if (!out) throw new PdfError('FAILED', 'PDF oluşturulamadı.')
+    return out
   }
 }

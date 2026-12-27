@@ -45,3 +45,24 @@ export async function layered(): Promise<Uint8Array> {
   page.node.set(PDFName.of('Contents'), c.register(c.stream('/OC /A BDC 1 0 0 rg 40 220 40 40 re f EMC /OC /B BDC 1 0 0 rg 140 220 40 40 re f EMC')))
   return p.save()
 }
+/** Taranmış belge: her sayfa tek bir görüntü akışıdır. Büyük belge hızlı üretilsin diye dosya elle yazılır. */
+export function scanPdf(pages: number, image: (page: number) => Uint8Array, size = { w: 1240, h: 1754 }, filter = 'DCTDecode'): Uint8Array {
+  const parts: Uint8Array[] = []
+  const at: number[] = []
+  let pos = 0
+  const push = (b: Uint8Array | string): void => { const v = typeof b === 'string' ? Buffer.from(b, 'latin1') : b; parts.push(v); pos += v.length }
+  const obj = (body: string, stream?: Uint8Array): void => { at.push(pos); push(`${at.length} 0 obj\n${body}`); if (stream) { push('\nstream\n'); push(stream); push('\nendstream') } push('\nendobj\n') }
+  push('%PDF-1.5\n%\xe2\xe3\xcf\xd3\n')
+  obj('<</Type/Catalog/Pages 2 0 R>>')
+  obj(`<</Type/Pages/Count ${pages}/Kids[${Array.from({ length: pages }, (_, i) => `${3 + i * 3} 0 R`).join(' ')}]>>`)
+  const draw = Buffer.from('q 595 0 0 842 0 0 cm /I Do Q')
+  for (let i = 0; i < pages; i++) {
+    const data = image(i)
+    obj(`<</Type/Page/Parent 2 0 R/MediaBox[0 0 595 842]/Contents ${4 + i * 3} 0 R/Resources<</XObject<</I ${5 + i * 3} 0 R>>>>>>`)
+    obj(`<</Length ${draw.length}>>`, draw)
+    obj(`<</Type/XObject/Subtype/Image/Width ${size.w}/Height ${size.h}/ColorSpace/DeviceRGB/BitsPerComponent 8/Filter/${filter}/Length ${data.length}>>`, data)
+  }
+  const xref = pos
+  push(`xref\n0 ${at.length + 1}\n0000000000 65535 f \n${at.map((o) => `${String(o).padStart(10, '0')} 00000 n \n`).join('')}trailer\n<</Size ${at.length + 1}/Root 1 0 R>>\nstartxref\n${xref}\n%%EOF\n`)
+  return Buffer.concat(parts)
+}

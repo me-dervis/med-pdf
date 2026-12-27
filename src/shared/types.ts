@@ -118,7 +118,8 @@ export type ContentEdit =
   /** Düzenleme kipindeki kutu; `guard`, kutunun hâlâ aynı yerde olduğunu doğrular. `force`: sayfada korunamayan bir ayrıntı olsa da uygulanır. */
   | { type: 'block'; page: number; block: number; guard: string; change: BlockChange; force?: boolean }
   /** Taranmış sayfanın tanınan yazıları gerçek yazı olur; görüntüden silinir, geri kalan görüntü olduğu gibi durur. */
-  | { type: 'lift'; page: number; dpi: number; words: LiftWord[] }
+  /** `picture`: yazıları önceden silinmiş sayfa; yoksa motor kendi hazırlar. */
+  | { type: 'lift'; page: number; dpi: number; words: LiftWord[]; picture?: Uint8Array; rules?: LiftRule[] }
   | { type: 'addText'; page: number; x: number; y: number; width: number; lines: EditRun[][]; align: Align; force?: boolean }
 /** Düzenleme sayfanın başka bir yerini bozacaksa motorun verdiği ileti; pencere bunu görünce kullanıcıya sorar. */
 export const SIDE_EFFECT = 'Bu sayfadaki bazı gölge ya da saydam bölümler düzenlemeden sonra aynı görünmeyecek.'
@@ -126,6 +127,8 @@ export const SIDE_EFFECT = 'Bu sayfadaki bazı gölge ya da saydam bölümler d�
 export const NO_ROOM = 'Yazı uzayınca bu sayfaya sığmıyor; alttaki bölümler sıkışacak ya da sayfanın dışında kalacak.'
 /** `ink`: sözcüğün görüntüde kapladığı yer. */
 export interface LiftWord { text: string; x: number; base: number; ink: Rect; size: number; stretch: number; bold: boolean; italic: boolean; color: Color; family: string }
+/** Taranmış görüntüdeki tablo çizgisi: `at` yeri, `a` ile `b` iki ucu. */
+export interface LiftRule { down: boolean; at: number; a: number; b: number; thick: number; color: Color }
 export type Align = 'left' | 'center' | 'right' | 'justify'
 /** `source`: yazı tipi belgeden alınan parçanın numarası. `family` doluysa bilgisayardaki o yazı tipi kullanılır. */
 export interface RunStyle { source: number; family: string | null; /** Bilgisayardaki en yakın yazı tipi; yazarken ekranda bu görünür. */ near: string; size: number; color: Color; bold: boolean; italic: boolean; stretch: number; track: number; /** Üst ve alt simgenin satırdan yüksekliği. */ rise?: number; /** Hangi harf olduğu dosyada yazmayan işaretlerin ekrandaki yazı tipi. */ drawn?: string }
@@ -209,7 +212,7 @@ export interface RecoveryItem { id: string; name: string; path: string | null; s
 export type UpdateState =
   | { phase: 'idle' | 'checking' | 'current' | 'unsupported' }
   | { phase: 'downloading'; version: string; notes: string; percent: number }
-  | { phase: 'ready'; version: string; notes: string }
+  | { phase: 'ready'; version: string; notes: string; /** Mac: kurulum dosyası indi, simgeyi kullanıcı sürükler. */ manual?: boolean }
   | { phase: 'error'; message: string }
 
 // --- e-imza

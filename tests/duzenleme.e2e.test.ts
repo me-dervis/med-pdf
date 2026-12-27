@@ -27,7 +27,7 @@ test('açılış, çizim, arama, metin seçimi ve sayfa işlemleri', async () =>
   await button('3. sayfayı sil').click()
   await expect.poll(() => page.locator('.thumbs li').count()).toBe(2)
   await button('Kaydet', true).click()
-  await page.getByText('Kaydedildi').waitFor()
+  await page.getByText('Kaydedildi', { exact: true }).waitFor()
   let saved = await PDFDocument.load(await readFile(f))
   expect(saved.getPageCount()).toBe(2)
   expect(saved.getPage(0).getRotation().angle).toBe(90)

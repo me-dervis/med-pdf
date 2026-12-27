@@ -1,19 +1,24 @@
 /** Taranmış sayfayı düzenlenebilir yapmak için: sözcükler tanınır; yazı tipi, boyutu, kalınlığı ve rengi görüntüden kestirilir. */
-import type { Color, LiftWord, Rect } from '../shared/types'
+import type { Color, LiftRule, LiftWord, Rect } from '../shared/types'
 import { face, families } from '../engine/families'
 import { subset } from '../engine/subset'
+import { liftPicture } from '../engine/blocks'
 import type { PdfDocument } from '../engine/pdf-document'
+import { formulas } from './formula'
 import type { Env } from './jobs'
 import { using } from './jobs'
-import { png } from './layout'
-import { start, type Json } from './ocr'
+import { Reader } from './reader'
+import type { Pic } from './scan-image'
 
-export interface LiftPage { page: number; dpi: number; angle: number; words: LiftWord[]; confidence: number; skipped: number }
+/** `picture`: yazıları silinmiş sayfa görüntüsü. `formulas`: görüntü olarak bırakılan formül sayısı. */
+export interface LiftPage { formulas: number; page: number; dpi: number; angle: number; words: LiftWord[]; rules: LiftRule[]; confidence: number; skipped: number; picture: Uint8Array }
+/** Okunmuş ama yazı tipi henüz seçilmemiş sayfa. `votes`: yazı tiplerinin bu sayfaya uyumsuzluğu. */
+export interface RawPage { formulas: number; page: number; dpi: number; angle: number; raw: Raw[]; rules: LiftRule[]; confidence: number; skipped: number; votes: [string, number][] }
 export const scannedPages = (env: Env, bytes: Uint8Array, password: string, pages: number[]): Promise<number[]> => using(env.m, bytes, password, (d) => pages.filter((p) => d.editPage(p).scanned))
 
 const median = (v: number[]): number => { const s = [...v].sort((a, b) => a - b); return s[s.length >> 1] ?? 0 }
 interface Glyph { w: number; a: number; l: number; r: number; t: number }
-interface Metric { width(t: string): number; /** Harflerin mürekkep alanı (em kare). */ area(t: string): number; /** Taban çizgisinin üstündeki boy. */ top(t: string): number; /** İlk harfin solundaki boşluk. */ left(t: string): number; /** Mürekkebin kapladığı en. */ ink(t: string): number }
+export interface Metric { width(t: string): number; /** Harflerin mürekkep alanı (em kare). */ area(t: string): number; /** Taban çizgisinin üstündeki boy. */ top(t: string): number; /** İlk harfin solundaki boşluk. */ left(t: string): number; /** Mürekkebin kapladığı en. */ ink(t: string): number }
 /** Harflerin genişliği ve çizim alanı, yazı tipinin kendisinden okunur. */
 function metric(d: PdfDocument, family: string, bold: boolean, cache: Map<string, Metric>): Metric {
   const key = `${family} ${bold}`
@@ -21,7 +26,7 @@ function metric(d: PdfDocument, family: string, bold: boolean, cache: Map<string
   if (known) return known
   const { m } = d
   const f = face(family, bold, false)
-  const data = subset(f.bytes, Array.from({ length: 0x250 }, (_, i) => i).filter((c) => c > 32 && f.has(c)))
+  const data = subset(f.bytes, [...Array.from({ length: 0x250 }, (_, i) => i), 0x2013, 0x2014, 0x2018, 0x2019, 0x201c, 0x201d, 0x2022].filter((c) => c > 32 && f.has(c)))
   const font = d.withBytes(data, (p) => m.FPDFText_LoadFont(d.doc, p, data.length, 2, true))
   const letters = new Map<string, Glyph>()
   const of = (c: string): Glyph => {
@@ -57,32 +62,11 @@ function metric(d: PdfDocument, family: string, bold: boolean, cache: Map<string
   cache.set(key, out)
   return out
 }
+/** Bu güvenin üstünde okunan renkli satır el yazısı sayılmaz. */
+const SURE = 88
 const HANGS = /[gjpqyçşÇŞğ,;()/@Q|\[\]{}_$]/
-interface Raw { text: string; conf: number; ink: Rect; base: number; line: number; area: number; slant: number; color: Color }
-interface Pic { data: Uint8Array; w: number; h: number }
+interface Raw { text: string; conf: number; ink: Rect; /** Sözcüğe bitişik üst ve alt simgeler. */ ups?: { text: string; ink: Rect }[]; base: number; line: number; area: number; slant: number; color: Color }
 const light = (p: Pic, o: number): number => p.data[o] * 0.3 + p.data[o + 1] * 0.59 + p.data[o + 2] * 0.11
-
-/** Tablo çizgileri ve alt çizgiler, harflere değip okumayı bozmasın diye yalnızca okunan kopyadan silinir. */
-function unline(p: Pic): void {
-  const { w, h, data } = p
-  const dark = new Uint8Array(w * h)
-  for (let i = 0; i < dark.length; i++) dark[i] = light(p, i * 4) < 150 ? 1 : 0
-  const wipe = new Uint8Array(w * h)
-  const scan = (n: number, m: number, at: (i: number, j: number) => number, least: number): void => {
-    for (let j = 0; j < m; j++) for (let i = 0, from = 0; i <= n; i++) {
-      if (i < n && dark[at(i, j)]) continue
-      if (i - from > least) {
-        // Kalın bant çizgi değildir; içinde açık renkli yazı olabilir.
-        const thick = [0.1, 0.3, 0.5, 0.7, 0.9].map((f) => { const q = from + Math.floor((i - from) * f); let [a, b] = [j, j]; while (a > 0 && j - a < 14 && dark[at(q, a - 1)]) a--; while (b < m - 1 && b - j < 14 && dark[at(q, b + 1)]) b++; return b - a + 1 })
-        if (median(thick) <= 9) for (let q = from; q < i; q++) for (let b = Math.max(0, j - 1); b <= Math.min(m - 1, j + 1); b++) wipe[at(q, b)] = 1
-      }
-      from = i + 1
-    }
-  }
-  scan(w, h, (i, j) => j * w + i, 170)
-  scan(h, w, (i, j) => i * w + j, 95)
-  for (let i = 0; i < wipe.length; i++) if (wipe[i]) data[i * 4] = data[i * 4 + 1] = data[i * 4 + 2] = 250
-}
 
 /** Sözcüğün gerçek sınırları, rengi, mürekkep alanı ve eğikliği. */
 function look(p: Pic, b: { x0: number; y0: number; x1: number; y1: number }): { area: number; slant: number; color: Color; box: typeof b } | null {
@@ -94,7 +78,7 @@ function look(p: Pic, b: { x0: number; y0: number; x1: number; y1: number }): { 
   const ring = (x: number, y: number): void => { if (x >= 0 && y >= 0 && x < p.w && y < p.h) bins[light(p, (y * p.w + x) * 4) >> 3]++ }
   for (let x = x0 - 3; x <= x1 + 3; x++) for (const y of [y0 - 3, y0 - 2, y1 + 2, y1 + 3]) ring(x, y)
   for (let y = y0; y <= y1; y++) for (const x of [x0 - 3, x0 - 2, x1 + 2, x1 + 3]) ring(x, y)
-  if (hi - lo < 50) return null
+  if (hi - lo < 40) return null
   const ground = bins.indexOf(Math.max(...bins)) * 8 + 4
   const dark = ground > (lo + hi) / 2
   const cut = dark ? (lo + ground) / 2 : (hi + ground) / 2
@@ -116,87 +100,100 @@ function look(p: Pic, b: { x0: number; y0: number; x1: number; y1: number }): { 
   return { area, slant: sharp(0.2) / sharp(0), color: [0, 1, 2].map((i) => median(core.map((q) => p.data[q.o + i]))) as Color, box }
 }
 
-export async function readScan(env: Env, bytes: Uint8Array, password: string, pages: number[], langs: string): Promise<LiftPage[]> {
-  const { api, core } = await start(langs)
-  return using(env.m, bytes, password, async (d) => {
-    const out: (LiftPage & { raw: Raw[] })[] = []
-    const cache = new Map<string, Metric>()
-    for (const [n, page] of pages.entries()) {
-      env.progress(`${page + 1}. sayfa çevriliyor`, (100 * n) / pages.length)
-      const size = d.info().pages[page]
-      const dpi = Math.min(300, (5000 / Math.max(size.width, size.height)) * 72)
-      const show = (): Pic => {
-        const b = d.render(page, dpi / 72, true, false, true)
-        const pic = { data: b.data, w: b.width, h: b.height }
-        unline(pic)
-        core.FS.writeFile('/input', png(b.width, b.height, b.data))
-        if (api.SetImageFile(1, 0) === 1) throw new Error('Sayfa görüntüsü okunamadı.')
-        return pic
+const fonts = (): string[] => { const have = families(); const list = ['Arial', 'Times New Roman', 'Calibri', 'Verdana'].filter((f) => have.includes(f)); return list.length ? list : [have[0]] }
+
+/** Birinci adım: sayfadaki sözcükler okunur, her birinin yeri ve rengi görüntüden alınır. */
+export async function liftRead(reader: Reader, d: PdfDocument, page: number, cache: Map<string, Metric>): Promise<RawPage> {
+  const { angle, dpi, pic, lines, bars, marks } = await reader.read(d, page, { deskew: true, bare: true })
+  const k = 72 / dpi
+  const raw: Raw[] = []
+  let [line, skipped] = [0, 0]
+  for (const l of lines) {
+    line++
+    const { x0, y0, x1, y1 } = l.baseline
+    const slope = x1 > x0 ? (y1 - y0) / (x1 - x0) : 0
+    const plain = l.words.filter((w) => !w.up && !w.low)
+    const mean = plain.reduce((s, w) => s + w.conf, 0) / Math.max(1, plain.length)
+    const from = raw.length
+    let host: Raw | undefined
+    for (const w of l.words) {
+      if (w.up || w.low) {
+        // Taşıyan sözcük görüntüde kaldıysa üst simgesi de kalır.
+        if (host) (host.ups ??= []).push({ text: w.text, ink: { x: w.box.x0 * k, y: w.box.y0 * k, w: (w.box.x1 - w.box.x0 + 1) * k, h: (w.box.y1 - w.box.y0 + 1) * k } }); else skipped++
+        continue
       }
-      let pic = show()
-      api.FindLines()
-      let angle = (Math.atan(api.GetGradient()) * 180) / Math.PI
-      if (!Number.isFinite(angle) || Math.abs(angle) < 0.25 || Math.abs(angle) > 15) angle = 0
-      if (angle) { await d.edit({ type: 'straighten', page, angle }); pic = show() }
-      api.Recognize(null)
-      const k = 72 / dpi
-      const raw: Raw[] = []
-      let [line, skipped] = [0, 0]
-      for (const b of (JSON.parse(api.GetJSONText()) as Json).blocks ?? []) for (const p of b.paragraphs) for (const l of p.lines) {
-        line++
-        const { x0, y0, x1, y1 } = l.baseline
-        const slope = x1 > x0 ? (y1 - y0) / (x1 - x0) : 0
-        const mean = l.words.reduce((s, w) => s + w.confidence, 0) / l.words.length
-        const from = raw.length
-        for (const w of l.words) {
-          let text = w.text.trim()
-          if (!text) continue
-          const seen = look(pic, w.bbox)
-          // Telefon numarasının başındaki artı, küçük yazıda yıldız sanılır.
-          if (/^\*\d{10,13}$/.test(text)) text = `+${text.slice(1)}`
-          // Yuvarlak madde işareti çoğunlukla “e” ya da “o” diye okunur; içi dolu olduğundan ayırt edilir.
-          if (seen && w === l.words[0] && l.words.length > 1 && /^[eo©®«»¢*·°.]$/.test(text)) {
-            const [bw, bh] = [seen.box.x1 - seen.box.x0 + 1, seen.box.y1 - seen.box.y0 + 1]
-            if (Math.abs(bw - bh) < 0.25 * bh && seen.area > 0.62 * bw * bh && bh > 5 && y0 - seen.box.y1 > bh * 0.15) { text = '•'; w.confidence = 95 }
-          }
-          // Okunduğu kesin olmayan parça, çizgi ya da leke görüntü olarak kalır.
-          if (!seen || w.confidence < 45 || mean < 50 || (!/[\p{L}\p{N}]/u.test(text) && (w.confidence < 80 || !/^[-–—•.,:;/&()%+=*"'“”‘’]+$/.test(text)))) { skipped++; continue }
-          const base = y0 + slope * ((w.bbox.x0 + w.bbox.x1) / 2 - x0)
-          raw.push({ text, conf: w.confidence, line, base: base * k, area: seen.area * k * k, slant: seen.slant, color: seen.color, ink: { x: seen.box.x0 * k, y: seen.box.y0 * k, w: (seen.box.x1 - seen.box.x0 + 1) * k, h: (seen.box.y1 - seen.box.y0 + 1) * k } })
-        }
-        // Aynı yer iki kez okunduysa daha emin olunan kalır.
-        for (let i = raw.length - 1; i >= from; i--) {
-          const a = raw[i].ink
-          const twin = raw.findIndex((r, j) => j < from && Math.min(a.x + a.w, r.ink.x + r.ink.w) - Math.max(a.x, r.ink.x) > 0.4 * Math.min(a.w, r.ink.w) && Math.min(a.y + a.h, r.ink.y + r.ink.h) - Math.max(a.y, r.ink.y) > 0.4 * Math.min(a.h, r.ink.h))
-          if (twin >= 0) { if (raw[twin].conf < raw[i].conf) { const id = raw[twin].line; raw[twin] = { ...raw[i], line: id } } raw.splice(i, 1) }
-        }
-        // Çoğu okunamayan satır el yazısı ya da imzadır; içinden tek sözcük çekilip alınmaz.
-        const size = (v: { text: string }[]): number => v.reduce((s, w) => s + w.text.trim().length, 0)
-        const own = raw.slice(from)
-        // Renkli kalemle yazılmış, tam okunamayan satır da el yazısıdır.
-        const inked = own.length > 0 && median(own.map((w) => Math.max(...w.color) - Math.min(...w.color))) > 45 && (own.length < l.words.length || own.some((w) => w.conf < 80))
-        if (own.length && (inked || size(own) < size(l.words) * 0.5)) { skipped += raw.length - from; raw.length = from }
+      host = undefined
+      let { text, conf } = w
+      if (!text) continue
+      const seen = look(pic, w.box)
+      // Telefon numarasının başındaki artı, küçük yazıda yıldız sanılır.
+      if (/^\*\d{10,13}$/.test(text)) text = `+${text.slice(1)}`
+      // Yuvarlak madde işareti çoğunlukla “e” ya da “o” diye okunur; içi dolu olduğundan ayırt edilir.
+      if (seen && w === l.words[0] && l.words.length > 1 && /^[eo©®«»¢*·°.]$/.test(text)) {
+        const [bw, bh] = [seen.box.x1 - seen.box.x0 + 1, seen.box.y1 - seen.box.y0 + 1]
+        if (Math.abs(bw - bh) < 0.25 * bh && seen.area > 0.62 * bw * bh && bh > 5 && y0 - seen.box.y1 > bh * 0.15) { text = '•'; conf = 95 }
       }
-      out.push({ page, dpi: Math.min(200, dpi), angle, words: [], raw, skipped, confidence: raw.length ? raw.reduce((a, b) => a + b.conf, 0) / raw.length : 0 })
+      // Okunduğu kesin olmayan parça, çizgi ya da leke görüntü olarak kalır.
+      if (!seen || conf < 45 || mean < 50 || (!/[\p{L}\p{N}]/u.test(text) && (conf < 80 || !/^[-–—•·.,:;/&()%+=*"'“”‘’°<>_]+$/.test(text)))) { skipped++; continue }
+      const base = w.foot ?? y0 + slope * ((w.box.x0 + w.box.x1) / 2 - x0)
+      host = { text, conf, line, base: base * k, area: seen.area * k * k, slant: seen.slant, color: seen.color, ink: { x: seen.box.x0 * k, y: seen.box.y0 * k, w: (seen.box.x1 - seen.box.x0 + 1) * k, h: (seen.box.y1 - seen.box.y0 + 1) * k } }
+      raw.push(host)
     }
-    // Belge çoğunlukla tek yazı tipiyle yazılır: sayfanın kendi sonucu belirgin üstün değilse belgeninki alınır.
-    const of = (f: string, b: boolean): Metric => metric(d, f, b, cache)
-    const have = families()
-    const tries = ['Arial', 'Times New Roman', 'Calibri', 'Verdana'].filter((f) => have.includes(f))
-    if (!tries.length) tries.push(have[0])
-    const pick = (raw: Raw[]): [string, number][] => tries.map((f): [string, number] => [f, misfit(raw, of(f, false), of(f, true))]).sort((a, b) => a[1] - b[1])
-    const common = pick(out.flatMap((p) => p.raw.map((w) => ({ ...w, line: w.line + p.page * 10_000 }))))[0][0]
-    return out.map(({ raw, ...p }) => {
-      const own = pick(raw)
-      const family = own[0][1] < own.find((x) => x[0] === common)![1] * 0.8 ? own[0][0] : common
-      const { words, left } = fitWords(raw, of(family, false), of(family, true), family)
-      return { ...p, words, skipped: p.skipped + left }
-    })
+    // Aynı yer iki kez okunduysa daha emin olunan kalır.
+    for (let i = raw.length - 1; i >= from; i--) {
+      const a = raw[i].ink
+      const twin = raw.findIndex((r, j) => j < i && Math.min(a.x + a.w, r.ink.x + r.ink.w) - Math.max(a.x, r.ink.x) > 0.4 * Math.min(a.w, r.ink.w) && Math.min(a.y + a.h, r.ink.y + r.ink.h) - Math.max(a.y, r.ink.y) > 0.4 * Math.min(a.h, r.ink.h))
+      if (twin >= 0) { if (raw[twin].conf < raw[i].conf) { const id = raw[twin].line; raw[twin] = { ...raw[i], line: id } } raw.splice(i, 1) }
+    }
+    // Çoğu okunamayan satır el yazısı ya da imzadır; içinden tek sözcük çekilip alınmaz.
+    const size = (v: { text: string }[]): number => v.reduce((s, w) => s + w.text.trim().length, 0)
+    const own = raw.slice(from)
+    // Renkli kalemle yazılmış, tam okunamayan satır da el yazısıdır.
+    const inked = own.length > 0 && median(own.map((w) => Math.max(...w.color) - Math.min(...w.color))) > 45 && (own.length < plain.length || own.some((w) => w.conf < 80)) && mean < SURE
+    if (own.length && (inked || size(own) < size(plain) * 0.5)) { skipped += raw.length - from; raw.length = from }
+  }
+  const at = (b: { x0: number; y0: number; x1: number; y1: number }): Rect => ({ x: b.x0 * k, y: b.y0 * k, w: (b.x1 - b.x0 + 1) * k, h: (b.y1 - b.y0 + 1) * k })
+  const streaks = (down: boolean): { at: number; a: number; b: number }[] => bars.filter((b) => b.down === down).map((b) => ({ at: b.at * k, a: b.a * k, b: b.b * k }))
+  const zones = formulas(raw, marks.map(at), streaks(false), streaks(true))
+  const inside = (x: number, y: number): boolean => zones.some((z) => x > z.x - 1 && x < z.x + z.w + 1 && y > z.y - 1 && y < z.y + z.h + 1)
+  if (zones.length) raw.splice(0, raw.length, ...raw.filter((w) => !inside(w.ink.x + w.ink.w / 2, w.ink.y + w.ink.h / 2)))
+  // Grafik ızgarası gibi yüzlerce çizgide yalnızca uzunlar alınır.
+  const rules = bars.filter((b) => b.down || !inside(((b.a + b.b) / 2) * k, b.at * k)).sort((a, b) => b.b - b.a - a.b + a.a).slice(0, 300).map((r): LiftRule => ({ ...r, at: r.at * k, a: r.a * k, b: r.b * k, thick: Math.max(0.3, r.thick * k) }))
+  const votes = fonts().map((f): [string, number] => [f, misfit(raw, metric(d, f, false, cache), metric(d, f, true, cache))])
+  return { page, formulas: zones.length, dpi: Math.min(200, dpi), angle, raw, rules, skipped, votes, confidence: raw.length ? raw.reduce((a, b) => a + b.conf, 0) / raw.length : 0 }
+}
+/** Belge çoğunlukla tek yazı tipiyle yazılır; çok yazılı sayfaların sözü daha ağırdır. */
+export function commonFont(pages: { votes: RawPage['votes']; raw: { length: number } }[]): string {
+  const sum = new Map<string, number>()
+  for (const p of pages) for (const [f, v] of p.votes) sum.set(f, (sum.get(f) ?? 0) + v * p.raw.length)
+  return [...sum].sort((a, b) => a[1] - b[1])[0]?.[0] ?? 'Arial'
+}
+/** İkinci adım: yazı tipi, boyut ve kalınlık seçilir; yazısı silinmiş görüntü hazırlanır. */
+export async function liftDraw(d: PdfDocument, p: RawPage, common: string, cache: Map<string, Metric>): Promise<LiftPage> {
+  const { raw, votes, ...rest } = p
+  // Sayfanın kendi sonucu belirgin üstün değilse belgeninki alınır.
+  const best = [...votes].sort((a, b) => a[1] - b[1])[0]
+  const family = best[1] < (votes.find((x) => x[0] === common)?.[1] ?? Infinity) * 0.8 ? best[0] : common
+  const { words, left } = fitWords(raw, metric(d, family, false, cache), metric(d, family, true, cache), family)
+  if (p.angle) await d.edit({ type: 'straighten', page: p.page, angle: p.angle })
+  return { ...rest, words, skipped: p.skipped + left, picture: words.length ? liftPicture(d, p.page, p.dpi, words) : new Uint8Array() }
+}
+
+export async function readScan(env: Env, bytes: Uint8Array, password: string, pages: number[], langs: string): Promise<LiftPage[]> {
+  const reader = await Reader.start(langs)
+  const cache = new Map<string, Metric>()
+  const list = await using(env.m, bytes, password, async (d) => {
+    const out: RawPage[] = []
+    for (const [n, page] of pages.entries()) { env.progress(`${page + 1}. sayfa çevriliyor`, (100 * n) / pages.length); out.push(await liftRead(reader, d, page, cache)) }
+    return out
   })
+  const common = commonFont(list)
+  return using(env.m, bytes, password, async (d) => { cache.clear(); const out: LiftPage[] = []; for (const p of list) out.push(await liftDraw(d, p, common, cache)); return out })
 }
 
 const WORD = /[\p{L}\p{N}]/u
-interface Part { list: Raw[]; own: number; size: number }
+/** `across`: enine göre boy; tek tek noktalarla ölçülen yükseklikten daha incedir. */
+interface Part { list: Raw[]; own: number; size: number; across: number }
 /** Yan yana duran ama ayrı boydaki, ayrı satırdaki ya da aralarında geniş boşluk olan parçalar ayrı ele alınır. */
 function parts(raw: Raw[], m: Metric): Part[] {
   const out: Part[] = []
@@ -220,7 +217,7 @@ function parts(raw: Raw[], m: Metric): Part[] {
       let size = heights.length ? median(heights) * 0.97 : across
       // Boy ile en birbirini tutmuyorsa (leke, çizgi) enine güvenilir.
       if (size > across * 1.5) size = across
-      out.push({ list, own, size })
+      out.push({ list, own, size, across })
     }
   }
   return out
@@ -259,9 +256,11 @@ function fitWords(raw: Raw[], plain: Metric, bold: Metric, family: string): { wo
     const g = groups.at(-1)
     if (g && l.size < median(g.sizes) * 1.12) { g.sizes.push(...l.list.map(() => l.size)); g.items.push(l) } else groups.push({ sizes: l.list.map(() => l.size), items: [l] })
   }
-  const sizeOf = new Map(groups.flatMap((g) => g.items.map((l) => [l, Math.max(3, Math.round(median(g.sizes) * 2) / 2)] as const)))
+  // Yükseklik bir noktanın payıyla yuvarlanır (12 punto 11,6 çıkar); en de aynı boyu gösteriyorsa ondan okunur.
+  const sizeIn = (g: typeof groups[number]): number => { const [tall, across] = [median(g.sizes), median(g.items.flatMap((l) => l.list.map(() => l.across)))]; return Math.max(3, Math.round((Math.abs(Math.log(across / tall)) < 0.05 ? across : tall) * 2) / 2) }
+  const sizeOf = new Map(groups.flatMap((g) => g.items.map((l) => [l, sizeIn(g)] as const)))
   // Leke yüzünden boyu yanlış ölçülen satır: eni, sayfadaki başka bir boyutla daha iyi tutuyorsa o boyuttadır.
-  const common = groups.filter((g) => g.sizes.length > 4).map((g) => Math.round(median(g.sizes) * 2) / 2)
+  const common = groups.filter((g) => g.sizes.length > 4).map(sizeIn)
   for (const l of info) {
     const wide = [plain, bold].map((m) => l.list.reduce((n, w) => n + w.ink.w, 0) / l.list.reduce((n, w) => n + m.ink(w.text), 0))
     const off = (size: number): number => Math.min(...wide.map((x) => Math.abs(Math.log(x / size))))
@@ -270,14 +269,22 @@ function fitWords(raw: Raw[], plain: Metric, bold: Metric, family: string): { wo
     const near = common.filter((c) => c > l.size * 0.65 && c < l.size * 1.5).sort((a, b) => off(a) - off(b))[0]
     if (near && off(sizeOf.get(l)!) > 0.16 && off(near) < 0.08) sizeOf.set(l, near)
   }
-  // Taramanın koyuluğu (g) bütün sayfada aynıdır; sözcüklerin düz ve kalın alanlarına en iyi oturan değer aranır.
-  const facts = info.flatMap((l) => l.list.filter((w) => WORD.test(w.text)).map((w) => { const s2 = sizeOf.get(l)! ** 2; return { w, thin: Math.log(w.area / (plain.area(w.text) * s2)), gain: Math.max(0.1, Math.log(bold.area(w.text) / plain.area(w.text))) } }))
-  let [g, least] = [0, Infinity]
-  for (let t = -0.5; t <= 0.6; t += 0.02) {
-    const miss = facts.reduce((n, f) => n + Math.min(0.25, Math.abs(f.thin - t), Math.abs(f.thin - t - f.gain)) * f.w.text.length, 0) / facts.reduce((n, f) => n + f.w.text.length, 0.01) + Math.abs(t - 0.05) * 0.06
-    if (miss < least) [g, least] = [t, miss]
+  // Taramanın koyuluğu (g) aynı renkteki yazılarda aynıdır; sözcüklerin düz ve kalın alanlarına en iyi oturan değer aranır.
+  const facts = info.flatMap((l) => l.list.filter((w) => WORD.test(w.text)).map((w) => { const s2 = sizeOf.get(l)! ** 2; return { w, size: sizeOf.get(l)!, thin: Math.log(w.area / (plain.area(w.text) * s2)), gain: Math.max(0.1, Math.log(bold.area(w.text) / plain.area(w.text))) } }))
+  type Fact = typeof facts[number]
+  const darkness = (list: Fact[]): number => {
+    let [g, least] = [0, Infinity]
+    for (let t = -0.5; t <= 0.6; t += 0.02) {
+      const miss = list.reduce((n, f) => n + Math.min(0.25, Math.abs(f.thin - t), Math.abs(f.thin - t - f.gain)) * f.w.text.length, 0) / list.reduce((n, f) => n + f.w.text.length, 0.01) + Math.abs(t - 0.05) * 0.06
+      if (miss < least) [g, least] = [t, miss]
+    }
+    return g
   }
-  const lean = new Map(facts.map((f) => [f.w, (f.thin - g) / f.gain]))
+  // Soluk yazı, koyu zemindeki açık yazı ve küçük yazı başka koyulukta görünür; kendi içinde değerlendirilir.
+  const shade = (f: Fact): number => { const v = f.w.color[0] * 0.3 + f.w.color[1] * 0.59 + f.w.color[2] * 0.11; return (v < 80 ? 0 : v < 125 ? 1 : v < 180 ? 2 : 3) + (f.size < body * 0.92 ? 4 : 0) }
+  const all = darkness(facts)
+  const own = [0, 1, 2, 3, 4, 5, 6, 7].map((k) => { const list = facts.filter((f) => shade(f) === k); return list.length < 8 ? all : darkness(list) })
+  const lean = new Map(facts.map((f) => [f.w, (f.thin - own[shade(f)]) / f.gain]))
   const words: LiftWord[] = []
   for (const l of info) {
     const size = sizeOf.get(l)!
@@ -296,7 +303,18 @@ function fitWords(raw: Raw[], plain: Metric, bold: Metric, family: string): { wo
       const c = Math.max(...w.color.map((x, j) => Math.abs(x - tint[j]))) > 60 ? w.color : tint
       // Taramanın solgun siyahı siyah sayılır.
       const color = Math.max(...c) - Math.min(...c) < 34 && Math.max(...c) < 120 ? [0, 0, 0] as Color : c
-      words.push({ text: w.text, x: w.ink.x - face(i).left(w.text) * size * stretch, base: l.own, ink: w.ink, size, stretch, bold: heavy[i], italic, color, family })
+      const x = w.ink.x - face(i).left(w.text) * size * stretch
+      // Ortak genişlikte çizilince sonraki sözcüğe yapışan sözcük kendi yerine sığdırılır; yoksa aradaki boşluk kaybolur.
+      const next = l.list[i + 1]
+      const [room, long] = [next ? next.ink.x - w.ink.x - w.ink.w : 0, face(i).width(w.text) * size]
+      const limit = next && room > 0.15 * size ? next.ink.x - Math.min(room, 0.24 * size) - x : Infinity
+      const own = long * stretch > limit ? Math.max(0.62, stretch * 0.85, Math.floor((limit / long) * 100) / 100) : stretch
+      words.push({ text: w.text, x, base: l.own, ink: w.ink, size, stretch: own, bold: heavy[i], italic, color, family })
+      for (const u of w.ups ?? []) {
+        const small = Math.min(size, Math.max(2, Math.round((u.ink.h / face(i).top(u.text)) * 0.97 * 2) / 2))
+        const fit = Math.round(Math.min(1.4, Math.max(0.65, u.ink.w / (face(i).ink(u.text) * small))) * 50) / 50
+        words.push({ text: u.text, x: u.ink.x - face(i).left(u.text) * small * fit, base: u.ink.y + u.ink.h, ink: u.ink, size: small, stretch: fit, bold: heavy[i], italic, color, family })
+      }
     })
   }
   return { words, left }

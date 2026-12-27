@@ -235,12 +235,18 @@ export function whiten(data: Uint8Array, w: number, h: number, mode: 'color' | '
   }
 }
 
+type Paint = (data: Uint8Array, w: number, h: number, scale: number) => void
 /** Sayfanın bütün içeriğini tek bir görüntüyle değiştirir; altta metin ya da çizim kalmaz. */
-export function rasterize(d: PdfDocument, index: number, dpi: number, paint?: (data: Uint8Array, w: number, h: number, scale: number) => void, keepNotes = false): void {
-  const { m } = d
-  const bmp = d.render(index, dpi / 72, true, false, keepNotes)
+export function rasterize(d: PdfDocument, index: number, dpi: number, paint?: Paint, keepNotes = false): void { onlyPicture(d, index, picture(d, index, dpi, paint, keepNotes), keepNotes) }
+/** Sayfanın görüntüsü, üstüne `paint` uygulanmış JPEG olarak. */
+export function picture(d: PdfDocument, index: number, dpi: number, paint?: Paint, bare = false): Uint8Array {
+  const bmp = d.render(index, dpi / 72, true, false, bare)
   paint?.(bmp.data, bmp.width, bmp.height, dpi / 72)
-  const jpg = jpeg.encode({ data: Buffer.from(bmp.data.buffer, bmp.data.byteOffset, bmp.data.length), width: bmp.width, height: bmp.height }, 88).data
+  return jpeg.encode({ data: Buffer.from(bmp.data.buffer, bmp.data.byteOffset, bmp.data.length), width: bmp.width, height: bmp.height }, 88).data
+}
+/** Sayfanın bütün içeriği yerine verilen görüntüyü koyar. */
+export function onlyPicture(d: PdfDocument, index: number, jpg: Uint8Array, keepNotes: boolean): void {
+  const { m } = d
   d.withPage(index, (page) => withAt(d, page, (at, w, h) => {
     if (!keepNotes) for (let k = m.FPDFPage_GetAnnotCount(page) - 1; k >= 0; k--) m.FPDFPage_RemoveAnnot(page, k)
     for (const o of objects(d, page)) if (m.FPDFPage_RemoveObject(page, o)) m.FPDFPageObj_Destroy(o)

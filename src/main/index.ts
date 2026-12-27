@@ -8,6 +8,7 @@ import type { Attachment, CertInfo, DocState, Edit, OpenResult, Properties, Revo
 import { mark, OpenDocument } from './document'
 import { EngineError } from './engine-client'
 import { canOpenExternally, isPdfName, looksLikePdf, safeFileName, writeAtomic } from './files'
+import { offerMove } from './mac-home'
 import { preparePrint, printDocument, printWithPreview } from './print'
 import { RecoveryStore } from './recovery'
 import { SettingsStore } from './settings'
@@ -55,6 +56,8 @@ else {
     if (store && app.isReady() && !win) createWindow()
   })
   void app.whenReady().then(async () => {
+    // Bir belgeyi açmaya gelen kişi soruyla karşılanmasın.
+    const idle = !queuedPaths.length
     store = new SettingsStore(join(app.getPath('userData'), 'tercihler.json'))
     await store.load()
     applyTrust()
@@ -65,6 +68,7 @@ else {
     queuedPaths.push(...pdfArgs(process.argv))
     buildMenu()
     createWindow()
+    if (idle) win?.webContents.once('did-finish-load', () => { if (win) void offerMove(win).catch(() => undefined) })
     if (!TEST) void sweep().catch(() => undefined)
     setupUpdater(() => win, () => store.settings.autoUpdate)
   })
@@ -490,8 +494,9 @@ handle('update:check', checkForUpdates)
 handle('update:install', async () => {
   if (!await closeAll()) return false
   quitting = true
-  installUpdate()
-  return true
+  if (await installUpdate()) return true
+  quitting = false
+  throw new Error('Kurulum dosyası açılamadı. Güncellemeyi yeniden denetle.')
 })
 
 if (TEST) Object.assign(globalThis, { medpdfTest: { docs, preparePrint, printWithPreview } })

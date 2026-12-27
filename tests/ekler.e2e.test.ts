@@ -19,7 +19,8 @@ test('ekli PDF yeni sekmede açılır, tehlikeli ek açılmaz, ek kaydedilir', a
   await page.getByText('kur.exe kaydedildi').waitFor()
   expect(await readFile(join(dir, 'cikti.exe'), 'utf8')).toBe('MZ')
   await button('sozlesme.pdf ekini aç').click()
-  await expect.poll(() => page.locator('.tab').count()).toBe(2)
+  // Ek yeni bir süreçte açılır; bilgisayar meşgulken bir saniye yetmeyebilir.
+  await expect.poll(() => page.locator('.tab').count(), { timeout: 8000 }).toBe(2)
   await expect.poll(() => page.locator('[data-page="0"] .text').innerText()).toContain('Ekteki belge')
 })
 

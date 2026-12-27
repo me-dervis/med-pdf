@@ -4,12 +4,13 @@ import { crosses, degreesText, lengthOf, locate, MM, real, result, show, UNITS, 
 import type { Proof } from '../shared/proof'
 import type { Point } from '../shared/shapes'
 import type { DocState, NewNote } from '../shared/types'
-import { Tool } from './icons'
+import { Menu, type MenuList } from './AppMenu'
+import { Icon, Tool } from './icons'
 
 const api = window.medpdf
 export interface Guide { page: number; axis: 'x' | 'y'; at: number }
 export interface Tech {
-  rulers: boolean; grid: boolean; step: number; snap: boolean; coords: boolean; guides: Guide[]
+  rulers: boolean; grid: boolean; step: number; snap: boolean; coords: boolean; guides: Guide[]; /** Kılavuzlar silinmeden gizli. */ hidden?: boolean
   measure: MeasureKind | null; per: number; unit: Unit; done: Measured[]
   pages: PageFacts[]
   proof: Proof; boxes: boolean
@@ -27,7 +28,7 @@ export function TechLayer({ index, k, width, height }: { index: number; k: numbe
   const [at, setAt] = useState<Point | null>(null)
   const [drag, setDrag] = useState<{ i: number; at: number } | null>(null)
   const el = useRef<HTMLDivElement>(null)
-  const guides = tech.guides.map((g, i) => ({ ...g, i })).filter((g) => g.page === index)
+  const guides = tech.hidden ? [] : tech.guides.map((g, i) => ({ ...g, i })).filter((g) => g.page === index)
   const measuring = tech.measure
   useEffect(() => { setPoints([]); setAt(null) }, [measuring])
   const live = useRef(points)
@@ -201,7 +202,7 @@ export function Rulers({ box, page, k }: { box: React.RefObject<HTMLDivElement |
       const p = document.elementsFromPoint(e.clientX, e.clientY).map((q) => q.closest<HTMLElement>('[data-page]')).find(Boolean)
       if (!p) return
       const s = p.getBoundingClientRect()
-      change((t) => ({ ...t, guides: [...t.guides, { page: Number(p.dataset.page), axis, at: (axis === 'x' ? e.clientX - s.left : e.clientY - s.top) / k }] }))
+      change((t) => ({ ...t, hidden: false, guides: [...t.guides, { page: Number(p.dataset.page), axis, at: (axis === 'x' ? e.clientX - s.left : e.clientY - s.top) / k }] }))
     }
   })
   const facts = mouse && tech.pages[mouse.page]
@@ -266,6 +267,54 @@ export function MeasureBar({ page, onNotes, onCopy, onClose }: { page: number; o
   )
 }
 
+/** Sayfanın ekranda görünen bölümünün ortası, sayfa birimiyle. */
+function middleOf(page: number, axis: 'x' | 'y', width: number): number | null {
+  const p = document.querySelector<HTMLElement>(`.center [data-page="${page}"]`)
+  if (!p) return null
+  const s = p.getBoundingClientRect()
+  let box = p.parentElement
+  while (box && box.scrollHeight <= box.clientHeight && box.scrollWidth <= box.clientWidth) box = box.parentElement
+  const b = (box ?? document.documentElement).getBoundingClientRect()
+  const [from, to] = axis === 'x' ? [Math.max(s.left, b.left) - s.left, Math.min(s.right, b.right) - s.left] : [Math.max(s.top, b.top) - s.top, Math.min(s.bottom, b.bottom) - s.top]
+  return (to > from ? (from + to) / 2 : (axis === 'x' ? s.width : s.height) / 2) / (s.width / width)
+}
+/** PDF Düzenle açıkken üst şeritte duran cetvel düğmesi; oku küçük menüyü açar. */
+export function RulerButton({ page, width, onMore }: { page: number; width: number; onMore(): void }) {
+  const { tech, change } = useContext(TechContext)
+  const [at, setAt] = useState<{ right: number; top: number } | null>(null)
+  const root = useRef<HTMLSpanElement>(null)
+  const arrow = useRef<HTMLButtonElement>(null)
+  const open = !!at
+  useEffect(() => {
+    if (!open) return
+    root.current!.querySelector<HTMLElement>('[role=menu] button:enabled')?.focus()
+    const away = (e: Event): void => { if (!root.current?.contains(e.target as Node)) setAt(null) }
+    const leave = (): void => setAt(null)
+    window.addEventListener('pointerdown', away, true)
+    window.addEventListener('blur', leave)
+    window.addEventListener('resize', leave)
+    return () => { window.removeEventListener('pointerdown', away, true); window.removeEventListener('blur', leave); window.removeEventListener('resize', leave) }
+  }, [open])
+  const close = (): void => { setAt(null); arrow.current?.focus() }
+  const add = (axis: 'x' | 'y') => (): void => { const v = middleOf(page, axis, width); if (v !== null) change((t) => ({ ...t, hidden: false, guides: [...t.guides, { page, axis, at: v }] })) }
+  const list: MenuList = [
+    { label: 'Cetvel', many: true, checked: tech.rulers, run: () => change((t) => ({ ...t, rulers: !t.rulers })) },
+    { label: 'Izgara', many: true, checked: tech.grid, run: () => change((t) => ({ ...t, grid: !t.grid })) },
+    { label: 'Kılavuzları göster', many: true, checked: !tech.hidden && tech.guides.length > 0, disabled: !tech.guides.length, run: () => change((t) => ({ ...t, hidden: !t.hidden })) },
+    null,
+    { label: 'Dikey kılavuz ekle', run: add('x') }, { label: 'Yatay kılavuz ekle', run: add('y') },
+    { label: 'Kılavuzları sil', disabled: !tech.guides.length, run: () => change((t) => ({ ...t, guides: [] })) },
+    null, { label: 'Ayrıntılı ayarlar', run: onMore }]
+  return (
+    <span className="split" ref={root}>
+      <Tool icon="ruler" label="Cetvel" active={tech.rulers} onClick={() => change((t) => ({ ...t, rulers: !t.rulers }))} />
+      <button ref={arrow} type="button" className="split-arrow" aria-haspopup="menu" aria-expanded={open} aria-label="Cetvel, ızgara ve kılavuz seçenekleri" title="Cetvel, ızgara ve kılavuz seçenekleri"
+        onClick={(e) => { const b = e.currentTarget.getBoundingClientRect(); setAt(open ? null : { right: window.innerWidth - b.right, top: b.bottom + 5 }) }}><Icon name="down" /></button>
+      {at && <span className="split-menu" style={at}><Menu name="Cetvel, ızgara ve kılavuz" list={list} onDone={close} onBack={close} /></span>}
+    </span>
+  )
+}
+
 export function GuidePanel({ page, onClose }: { page: number; onClose(): void }) {
   const { tech, change } = useContext(TechContext)
   const [axis, setAxis] = useState<'x' | 'y'>('x')
@@ -278,7 +327,7 @@ export function GuidePanel({ page, onClose }: { page: number; onClose(): void })
       {check('rulers', 'Cetvel')}{check('coords', 'İmlecin yeri')}{check('grid', 'Izgara')}
       <label className="line">Izgara aralığı (mm)<input type="number" min={1} max={500} value={tech.step} onChange={(e) => { const n = Number(e.target.value); if (n >= 1) change((t) => ({ ...t, step: n })) }} /></label>
       {check('snap', 'Ölçerken ızgaraya ve kılavuza tutun')}
-      <form onSubmit={(e) => { e.preventDefault(); if (mm >= 0) change((t) => ({ ...t, guides: [...t.guides, { page, axis, at: mm / MM / (t.pages[page]?.userUnit ?? 1) }] })) }}>
+      <form onSubmit={(e) => { e.preventDefault(); if (mm >= 0) change((t) => ({ ...t, hidden: false, guides: [...t.guides, { page, axis, at: mm / MM / (t.pages[page]?.userUnit ?? 1) }] })) }}>
         <label className="line">Kılavuz<select value={axis} onChange={(e) => setAxis(e.target.value as 'x')}><option value="x">Dikey, soldan</option><option value="y">Yatay, üstten</option></select></label>
         <label className="line">Uzaklık (mm)<input inputMode="decimal" value={at} onChange={(e) => setAt(e.target.value)} /></label>
         <button className="button" disabled={!(mm >= 0)}>Bu sayfaya ekle</button>

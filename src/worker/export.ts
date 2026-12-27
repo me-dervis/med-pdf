@@ -3,18 +3,25 @@ import jpeg from 'jpeg-js'
 import type { PdfDocument } from '../engine/pdf-document'
 import type { Env } from './jobs'
 import { using } from './jobs'
+import { readPage, toSheets } from './flow'
 import { eachImage, layout, png, takeBitmap, type Layout } from './layout'
-import { csv, docx, html, markdown, plainText, xml, postscript, pptx, rtf, tiff, xlsx } from './writers'
+import { csv, html, markdown, plainText, xml, postscript, pptx, rtf, tiff, xlsx } from './writers'
+
+import { docx } from './word'
 
 export interface OutFile { name: string; bytes: Uint8Array }
 const jpg = (b: { width: number; height: number; data: Uint8Array }, q: number): Uint8Array => jpeg.encode({ width: b.width, height: b.height, data: b.data }, q).data
 
 export function exportText(env: Env, bytes: Uint8Array, password: string, pages: number[], format: string, o: { title: string; comma: boolean }): Promise<Uint8Array> {
   return using(env.m, bytes, password, (d) => {
+    if (format === 'docx') {
+      const raw = pages.map((p, i) => { env.progress(`${p + 1}. sayfa okunuyor`, (90 * i) / pages.length); return readPage(d, p) })
+      env.progress('Dosya yazılıyor', 92)
+      return docx(toSheets(raw))
+    }
     const list: Layout[] = pages.map((p, i) => { env.progress(`${p + 1}. sayfa okunuyor`, (90 * i) / pages.length); return layout(d, p, !['txt', 'xlsx', 'pptx', 'csv', 'md', 'xml'].includes(format)) })
     if (['txt', 'xlsx', 'csv', 'md', 'xml'].includes(format) && !list.some((l) => l.blocks.length)) throw new Error('Bu sayfalarda yazı yok. Belge taranmışsa önce “Yazıları tanı (OCR)” aracını kullan.')
     env.progress('Dosya yazılıyor', 92)
-    if (format === 'docx') return docx(list)
     if (format === 'xlsx') return xlsx(list, o.comma)
     if (format === 'html') return Buffer.from(html(list, o.title))
     if (format === 'rtf') return Buffer.from(rtf(list), 'latin1')

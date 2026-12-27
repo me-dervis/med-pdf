@@ -20,7 +20,7 @@ async function letter(): Promise<Uint8Array> {
 }
 const texts = async (path: string): Promise<string[]> => { const d = PdfDocument.open(await engine(), await readFile(path)); return d.editPage(0).blocks.filter((b) => b.kind === 'text').map((b) => plainText(modelOf(b))) }
 const ready = (): Promise<void> => page.locator('[data-page="0"] .edit-layer[data-ready="true"]').waitFor()
-const save = async (): Promise<void> => { await button('Kaydet', true).first().click(); await page.getByText('Kaydedildi').waitFor() }
+const save = async (): Promise<void> => { await button('Kaydet', true).first().click(); await page.getByText('Kaydedildi', { exact: true }).waitFor() }
 
 test('PDF Düzenle: yazıyı yerinde değiştirir, biçimler, geri alır, metin ekler, resmi taşır', async () => {
   const f = await file('kira.pdf', await letter())
@@ -85,6 +85,46 @@ test('PDF Düzenle: yazıyı yerinde değiştirir, biçimler, geri alır, metin 
   await page.screenshot({ path: `${shots}/duzenle-acik.png` })
   await button('Bitti', true).click()
   await page.locator('.edit-layer').first().waitFor({ state: 'detached' })
+}, 60_000)
+
+test('tablo hücresi tek başına düzenlenir, geri alınır; öteki hücreler değişmez', async () => {
+  const { doc, font } = await newDocument(false)
+  const p = doc.addPage([595, 842])
+  const cells = [['Ürün', 'Oran', 'Yoğunluk'], ['K-10', '10', '4,507'], ['K-20', '20', '5,284']]
+  p.drawText('Çizelge 1. Tablodan daha geniş olan bir başlık satırı', { x: 74, y: 705, size: 11, font })
+  // Word gibi: her hücre kenarı ayrı, ince bir dolu dikdörtgen.
+  for (let i = 0; i < 4; i++) for (let j = 0; j < 3; j++) p.drawRectangle({ x: 70 + j * 48, y: 700 - i * 15, width: 48, height: 0.5 })
+  for (let i = 0; i < 3; i++) for (let j = 0; j < 4; j++) p.drawRectangle({ x: 70 + j * 48, y: 685 - i * 15, width: 0.5, height: 15 })
+  cells.forEach((r, i) => r.forEach((t, j) => p.drawText(t, { x: 74 + j * 48, y: 689 - i * 15, size: 9, font })))
+  const f = await file('tablo.pdf', await doc.save())
+  const before = (await texts(f)).sort()
+  await launch(f)
+  await drawn(0)
+  await answers({})
+  await button('PDF Düzenle').click()
+  await ready()
+  expect(await page.locator('.edit-box.text').count()).toBe(10)
+  const d = PdfDocument.open(await engine(), await readFile(f))
+  const at = d.editPage(0).blocks.findIndex((b) => plainText(modelOf(b)) === 'K-10')
+  await page.locator('.edit-box.text').nth(at).click()
+  const pad = page.getByRole('textbox', { name: 'Yazıyı düzenle' })
+  await pad.waitFor()
+  await page.keyboard.press('Control+a')
+  await page.keyboard.type('K-15')
+  await page.keyboard.press('Control+a')
+  await page.getByLabel('Yazı boyutu', { exact: true }).fill('7')
+  await page.keyboard.press('Enter')
+  await page.keyboard.press('Escape')
+  await pad.waitFor({ state: 'detached' })
+  await ready()
+  await page.screenshot({ path: `${shots}/duzenle-tablo.png` })
+  await save()
+  expect((await texts(f)).sort()).toEqual(before.map((t) => t === 'K-10' ? 'K-15' : t).sort())
+  await button('Geri al').first().click()
+  await ready()
+  await page.waitForTimeout(150)
+  await save()
+  expect((await texts(f)).sort()).toEqual(before)
 }, 60_000)
 
 test('araçlar listesi yanda durur, aranır ve aracı açar', async () => {

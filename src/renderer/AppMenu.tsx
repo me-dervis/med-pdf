@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import { Icon } from './icons'
 
-export interface MenuItem { label: string; keys?: string; run?(): void; disabled?: boolean; checked?: boolean; items?: MenuList }
+export interface MenuItem { label: string; keys?: string; run?(): void; disabled?: boolean; checked?: boolean; /** Ötekilerden bağımsız açılıp kapanır. */ many?: boolean; items?: MenuList }
 /** null, iki öğe arasındaki ayraçtır. */
 export type MenuList = (MenuItem | null)[]
 
@@ -28,7 +28,7 @@ export function AppMenu({ list }: { list: MenuList }) {
   )
 }
 
-function Menu({ name, list, onDone, onBack }: { name: string; list: MenuList; onDone(): void; onBack(): void }) {
+export function Menu({ name, list, onDone, onBack }: { name: string; list: MenuList; onDone(): void; onBack(): void }) {
   const [sub, setSub] = useState<number | null>(null)
   const [byKey, setByKey] = useState(false)
   const el = useRef<HTMLDivElement>(null)
@@ -53,7 +53,7 @@ function Menu({ name, list, onDone, onBack }: { name: string; list: MenuList; on
     <div className="menu" role="menu" aria-label={name} ref={el} onKeyDown={key}>
       {list.map((m, i) => m === null ? <hr key={i} /> : (
         <div key={i} onPointerEnter={() => { setByKey(false); setSub(m.items && !m.disabled ? i : null) }}>
-          <button role={m.checked === undefined ? 'menuitem' : 'menuitemradio'} aria-checked={m.checked} data-i={i} disabled={m.disabled} title={m.items ? undefined : m.label}
+          <button role={m.checked === undefined ? 'menuitem' : m.many ? 'menuitemcheckbox' : 'menuitemradio'} aria-checked={m.checked} data-i={i} disabled={m.disabled} title={m.items ? undefined : m.label}
             aria-haspopup={m.items && 'menu'} aria-expanded={m.items && sub === i}
             onClick={(e) => { if (m.items) { setByKey(e.detail === 0); setSub(i) } else { onDone(); m.run?.() } }}>
             <span className="menu-mark">{m.checked && <Icon name="check" />}</span>

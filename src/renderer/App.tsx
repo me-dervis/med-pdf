@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { Attachment, DocState, Edit, Layout, OpenResult, RecentFile, Rect, RecoveryItem, SearchHit, Settings, SignatureReport, SignRequest, UpdateState, Zoom } from '../shared/types'
-import { GuidePanel, LayerPanel, MeasureBar, MediaPanel, NO_PROOF, NO_TECH, ProofPanel, TechContext, type Tech } from './Technical'
+import { GuidePanel, LayerPanel, MeasureBar, MediaPanel, NO_PROOF, NO_TECH, ProofPanel, RulerButton, TechContext, type Tech } from './Technical'
 import { Home, type HomeView } from './Home'
 import { AppMenu, type MenuItem, type MenuList } from './AppMenu'
 import { EditContext, useEditSession } from './Editing'
@@ -559,6 +559,7 @@ export function App() {
             {doc.info.signatures > 0 && <button className={badge.bad ? 'signed bad' : 'signed'} title="İmza ayrıntıları" onClick={() => setShowSignatures(true)}><Icon name={badge.bad ? 'warn' : 'sign'} />{badge.text}</button>}
             <Tool icon="marker" label="Araç çubuğunu göster" active={bar} onClick={toggleBar} />
             <Tool icon="tools" label="Araçlar" onClick={commands.tools} />
+            {editing && normal && <TechContext value={techValue}><RulerButton page={page} width={doc.info.pages[page]?.width ?? 595} onMore={commands.guides} /></TechContext>}
             <button className={editing ? 'sign-button on' : 'sign-button'} aria-pressed={editing} title="Yazıları ve resimleri yerinde değiştir (Ctrl+Shift+E)" aria-label="PDF Düzenle" onClick={commands.edit}><Icon name="editText" />PDF Düzenle</button>
             <Tool icon="search" label="Bul" active={finding} onClick={() => setFinding(!finding)} />
             <Tool icon="clip" label="Ekleri göster" active={clips} onClick={() => setClips(!clips)}>

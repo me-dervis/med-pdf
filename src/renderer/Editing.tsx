@@ -48,7 +48,7 @@ const label = (b: EditBlock): string => b.kind === 'image' ? 'Resim' : `Metin: $
 /** Bir sayfanın düzenlenebilir kutuları. Kutuya tıklanınca yazı yerinde açılır. */
 export function EditLayer({ doc, index, k, width, height, painted, canvas }: { doc: DocState; index: number; k: number; width: number; height: number; painted: number; canvas: React.RefObject<HTMLCanvasElement | null> }) {
   const s = useContext(EditContext)!
-  const [data, setData] = useState<{ revision: number; page: EditPage } | null>(null)
+  const [data, setData] = useState<{ revision: number; page: EditPage; failed?: string } | null>(null)
   const [draft, setDraft] = useState<{ x: number; y: number } | null>(null)
   const caret = useRef<{ x: number; y: number } | null>(null)
   const [drag, setDrag] = useState<Rect | null>(null)
@@ -69,7 +69,7 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
         s.pick(near && near.d < 60 && s.picked.block.kind === 'image' ? { page: index, block: near.b } : null)
       }
       setDrag(null)
-    }, () => { if (live) setData({ revision: doc.revision, page: { blocks: [], scanned: false, families: [] } }) })
+    }, (e: Error) => { if (live) setData({ revision: doc.revision, page: { blocks: [], scanned: false, families: [] }, failed: e.message }) })
     return () => { live = false }
   }, [doc.id, doc.revision, index])
   const ready = !!data && data.revision === doc.revision && painted === doc.revision
@@ -158,7 +158,7 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
       k={k} canvas={canvas} caret={null} pageWidth={width / k} onDone={() => setDraft(null)}
       onSend={async (lines, align) => !lines || s.send({ type: 'addText', page: index, x: draft.x, y: draft.y, width: Math.max(60, width / k - draft.x - 24), lines: lines.map((l) => l.runs), align })} />}
       {data?.page.scanned && ready && <ScanBar busy={s.scanning} onOne={() => s.onScan(index, false)} onAll={() => s.onScan(index, true)} many={doc.info.pages.length > 1} style={{ maxWidth: Math.max(240, width - 24) }} />}
-      {ready && !data.page.blocks.length && !data.page.scanned && !draft && height > 60 && <p className="edit-empty">Bu sayfada düzenlenebilen yazı ya da resim yok. Soldaki Metin ya da Resim ile ekleyebilirsin.</p>}
+      {ready && !data.page.blocks.length && !data.page.scanned && !draft && height > 60 && <p className="edit-empty">{data.failed ? `Bu sayfanın yazıları okunamadı. ${data.failed}` : 'Bu sayfada düzenlenebilen yazı ya da resim yok. Soldaki Metin ya da Resim ile ekleyebilirsin.'}</p>}
     </div>
   )
 }

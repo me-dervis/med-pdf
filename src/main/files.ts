@@ -28,12 +28,14 @@ export async function writeAtomic(path: string, bytes: Uint8Array): Promise<void
 
 /** Eklerin adı belgeyi hazırlayandan gelir: klasör yolu, denetim ve yön değiştirme karakterleri temizlenir. */
 export function safeFileName(name: string): string {
-  const clean = name
+  const whole = name
     .split(/[\\/]/).pop()!
     .replace(/[\u0000-\u001f\u007f\u200e\u200f\u202a-\u202e\u2066-\u2069<>:"|?*]/g, '_')
     .replace(/^\.+/, '')
     .replace(/[. ]+$/, '')
-    .slice(-150)
+  // Uzun ad sondan kısaltılır; uzantı korunur.
+  const ext = /\.[^. ]{1,10}$/.exec(whole)?.[0] ?? ''
+  const clean = whole.length > 150 ? whole.slice(0, 150 - ext.length).trimEnd() + ext : whole
   if (!clean) return 'ek'
   return /^(con|prn|aux|nul|com\d|lpt\d)(\.|$)/i.test(clean) ? `_${clean}` : clean
 }

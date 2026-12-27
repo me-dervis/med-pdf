@@ -103,7 +103,7 @@ test('yinele, belge özellikleri, not yazarı, son dosyalar ve son oturum', asyn
   await page.getByLabel('Sayfa numarası').fill('6')
   await page.keyboard.press('Enter')
   await button('Kaydet', true).click()
-  await page.getByText('Kaydedildi').waitFor()
+  await page.getByText('Kaydedildi', { exact: true }).waitFor()
   const note = (await PDFDocument.load(await readFile(f))).getPage(0).node.Annots()!.lookup(0) as PDFDict
   expect((note.lookup(PDFName.of('T')) as never as { decodeText(): string }).decodeText()).toBe('Ayşe Işık')
   await page.waitForTimeout(1700) // sayfa ve oturum kaydı
@@ -146,4 +146,16 @@ test('güncelleme penceresi, kendiliğinden güncelleme kapalıyken bunu söyler
   await page.getByText('Kendiliğinden güncelleme kapalı').waitFor()
   expect(await page.getByText('kendiliğinden indirilir').count()).toBe(0)
   await page.screenshot({ path: `${shots}/guncelleme-kapali.png` })
+})
+
+test('Mac güncellemesi: kurulum dosyası inince ne yapılacağı adım adım yazar', async () => {
+  await launch()
+  await button('Güncelleme').waitFor()
+  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu', manual: true }))
+  await button('9.9.9 hazır').click()
+  await page.getByText('MED-PDF simgesini Uygulamalar klasörüne sürükle.').waitFor()
+  await button('Kapat ve kur').waitFor()
+  await page.screenshot({ path: `${shots}/mac-guncelleme.png` })
+  await button('Sonra').click()
+  await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
 })

@@ -10,6 +10,9 @@ test('ek adları klasör dışına çıkamaz', () => {
   expect(safeFileName('..')).toBe('ek')
   expect(safeFileName('CON.txt')).toBe('_CON.txt')
   expect(safeFileName('şartname.pdf')).toBe('şartname.pdf')
+  // Uzun adın başı ve uzantısı kalır.
+  const long = safeFileName(`${'KURŞUNSUZ '.repeat(20)}SON.docx`)
+  expect(long).toMatch(/^KURŞUNSUZ .*\.docx$/); expect(long.length).toBeLessThanOrEqual(150)
 })
 test('yalnızca bilinen türler dışarıda açılır', () => {
   for (const n of ['a.exe', 'a.txt.exe', 'a.lnk', 'a.html', 'a.docm', 'a', 'a.exe. ', 'fatura\u202Etxt.exe']) expect(canOpenExternally(n), n).toBe(false)
