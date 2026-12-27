@@ -5,7 +5,8 @@ import { readDetails, type FieldDetails } from './field-details'
 import { contentEdit, links, webLinks } from './content'
 import { editPage } from './blocks'
 import { lineAt } from './text-edit'
-import { findAll, MAX_HITS, type FindOptions } from '../shared/match'
+import { mend, mended, readDotted, readDrawn, type Dotted, type Drawn } from './mend'
+import { FIND, findAll, MAX_HITS, type FindOptions } from '../shared/match'
 import { addNotes, attachNote, dress, erase, fillForm, marks, moveNote, recalculate, removeNote, reply, setField, setNoteText } from './annotations'
 
 export class PdfError extends Error {
@@ -43,7 +44,7 @@ export function loadPdfium(wasm: Uint8Array): Promise<WrappedPdfiumModule> {
   return modulePromise
 }
 
-interface Letter { code: number; l: number; r: number; t: number; b: number; /** Öncesinde boşluk ya da satır sonu var. */ gap: boolean }
+interface Letter { code: number; /** Yanlış okunan bir "i". */ fix: boolean; l: number; r: number; t: number; b: number; /** Öncesinde boşluk ya da satır sonu var. */ gap: boolean }
 /** Metnin her harfini sayfadaki yeriyle eşler; eşleşmeyen ya da soldan sağa gitmeyen satırda sonuç yoktur. */
 function edges(text: string, letters: Letter[], left: number, right: number): number[] | undefined {
   const out: number[] = []
@@ -85,6 +86,7 @@ export class PdfDocument {
     private password: string
   ) {}
   private details: Promise<FieldDetails> | undefined
+  private dots = new Map<string, { dot: Dotted | null; drawn?: Drawn | null }>()
 
   static open(m: WrappedPdfiumModule, bytes: Uint8Array, password = ''): PdfDocument {
     const ptr = m.pdfium.wasmExports.malloc(bytes.length)
@@ -156,6 +158,29 @@ export class PdfDocument {
   }
 
   // --- okuma
+
+  /** Yazı tipinde adı yazılmamış noktalı "i" varsa yeri. */
+  dotted(font: number): Dotted | null { return this.unnamed(font, false)?.dot ?? null }
+  /** Yazı tipindeki, adı yazılmamış öteki harfler. */
+  drawn(font: number): Drawn | null { return this.unnamed(font, true)?.drawn ?? null }
+  private unnamed(font: number, full: boolean): { dot: Dotted | null; drawn?: Drawn | null } | null {
+    return this.withMem(4, (n) => {
+      if (this.m.FPDFFont_GetIsEmbedded(font) !== 1 || !this.m.FPDFFont_GetFontData(font, 0, 0, n)) return null
+      const size = this.view().getUint32(n, true)
+      const name = this.withMem(256, (p) => { const k = this.m.FPDFFont_GetBaseFontName(font, p, 256); return new TextDecoder().decode(this.bytes(p, Math.max(0, Math.min(k, 256) - 1))) })
+      if (size < 100) return null
+      // Tipin numarası sayfa kapanınca başka tipe verilebildiği için adına ve boyuna da bakılır.
+      const key = `${font} ${name} ${size}`
+      let v = this.dots.get(key)
+      if (!v || (full && v.drawn === undefined)) {
+        const data = this.withMem(size, (p) => this.m.FPDFFont_GetFontData(font, p, size, n) ? Buffer.from(this.bytes(p, size)) : null)
+        const dot = v ? v.dot : data && readDotted(data)
+        v = { dot, drawn: full ? data && readDrawn(this, font, data, dot) : undefined }
+        this.dots.set(key, v)
+      }
+      return v
+    })
+  }
 
   get pageCount(): number { return this.m.FPDF_GetPageCount(this.doc) }
 
@@ -257,11 +282,11 @@ export class PdfDocument {
         if (own.length) next = from
         const n = this.m.FPDFText_GetBoundedText(tp, l, t, r, b, 0, 0)
         if (n <= 0) continue
-        const text = this.withMem((n + 1) * 2, (p) => {
+        const text = mend(this.withMem((n + 1) * 2, (p) => {
           const got = this.m.FPDFText_GetBoundedText(tp, l, t, r, b, p, n + 1)
           return new TextDecoder('utf-16le').decode(heap(this.m).slice(p, p + got * 2))
-        }).replace(/[\0\r\n]+/g, ' ')
-        if (text.trim()) runs.push({ ...rect, text, edges: this.m.FPDFPage_GetRotation(page) ? undefined : edges(text, own, l, r) })
+        }).replace(/[\0\r\n]+/g, ' '), own)
+        if (text.trim()) runs.push({ ...rect, text, edges: this.m.FPDFPage_GetRotation(page) ? undefined : edges(text, own.map((c) => c.fix ? { ...c, code: 0x69 } : c), l, r) })
       }
       return runs
     })
@@ -271,13 +296,14 @@ export class PdfDocument {
     return this.withMem(16, (p) => {
       const out: Letter[] = []
       let gap = true
+      const fix = mended(this, tp)
       const count = this.m.FPDFText_CountChars(tp)
       for (let i = 0; i < count; i++) {
         const code = this.m.FPDFText_GetUnicode(tp, i)
         if (code <= 32) { gap = true; continue }
         if (!this.m.FPDFText_GetLooseCharBox(tp, i, p)) continue
         const [l, t, r, b] = [0, 4, 8, 12].map((o) => this.view().getFloat32(p + o, true))
-        out.push({ code, l, r, t: Math.max(t, b), b: Math.min(t, b), gap })
+        out.push({ code, fix: fix.has(i), l, r, t: Math.max(t, b), b: Math.min(t, b), gap })
         gap = false
       }
       return out
@@ -290,7 +316,8 @@ export class PdfDocument {
   }
   private chars(tp: number): string {
     let s = ''
-    for (let i = 0, n = this.m.FPDFText_CountChars(tp); i < n; i++) { const c = this.m.FPDFText_GetUnicode(tp, i); s += c > 0 && c <= 0xffff ? String.fromCharCode(c) : ' ' }
+    const fix = mended(this, tp)
+    for (let i = 0, n = this.m.FPDFText_CountChars(tp); i < n; i++) { const c = fix.has(i) ? 0x69 : this.m.FPDFText_GetUnicode(tp, i); s += c > 0 && c <= 0xffff ? String.fromCharCode(c) : ' ' }
     return s
   }
 
@@ -299,23 +326,22 @@ export class PdfDocument {
     const end = Math.min(this.pageCount, from + count)
     const hits: SearchHit[] = []
     if (!query.trim()) return hits
+    const own = (page: number, tp: number, i: number, opts: FindOptions): void => {
+      for (const found of findAll(this.chars(tp), query, opts, max - hits.length)) {
+        const rects: Rect[] = []
+        for (const [a, b] of found) this.eachRect(page, tp, a, b - a, (r) => { rects.push(r) })
+        hits.push({ page: i, rects })
+      }
+    }
     if (o) {
       for (let i = from; i < end && hits.length < max; i++) {
-        try {
-          this.withText(i, (page, tp) => {
-            for (const found of findAll(this.chars(tp), query, o, max - hits.length)) {
-              const rects: Rect[] = []
-              for (const [a, b] of found) this.eachRect(page, tp, a, b - a, (r) => { rects.push(r) })
-              hits.push({ page: i, rects })
-            }
-          })
-        } catch (e) { if (!(e instanceof PdfError)) throw e }
+        try { this.withText(i, (page, tp) => own(page, tp, i, o)) } catch (e) { if (!(e instanceof PdfError)) throw e }
       }
       return hits
     }
     for (let i = from; i < end && hits.length < max; i++) {
       try {
-        this.withText(i, (page, tp) => this.withUtf16(query, (q) => {
+        this.withText(i, (page, tp) => mended(this, tp).size ? own(page, tp, i, { ...FIND, accents: true }) : this.withUtf16(query, (q) => {
           const find = this.m.FPDFText_FindStart(tp, q, 0, 0)
           try {
             while (hits.length < max && this.m.FPDFText_FindNext(find)) {

@@ -122,16 +122,18 @@ export type ContentEdit =
   | { type: 'addText'; page: number; x: number; y: number; width: number; lines: EditRun[][]; align: Align; force?: boolean }
 /** Düzenleme sayfanın başka bir yerini bozacaksa motorun verdiği ileti; pencere bunu görünce kullanıcıya sorar. */
 export const SIDE_EFFECT = 'Bu sayfadaki bazı gölge ya da saydam bölümler düzenlemeden sonra aynı görünmeyecek.'
+/** Uzayan yazı alttakileri sayfanın dışına itecekse motorun verdiği ileti. */
+export const NO_ROOM = 'Yazı uzayınca bu sayfaya sığmıyor; alttaki bölümler sıkışacak ya da sayfanın dışında kalacak.'
 /** `ink`: sözcüğün görüntüde kapladığı yer. */
 export interface LiftWord { text: string; x: number; base: number; ink: Rect; size: number; stretch: number; bold: boolean; italic: boolean; color: Color; family: string }
 export type Align = 'left' | 'center' | 'right' | 'justify'
 /** `source`: yazı tipi belgeden alınan parçanın numarası. `family` doluysa bilgisayardaki o yazı tipi kullanılır. */
-export interface RunStyle { source: number; family: string | null; /** Bilgisayardaki en yakın yazı tipi; yazarken ekranda bu görünür. */ near: string; size: number; color: Color; bold: boolean; italic: boolean; stretch: number; track: number }
+export interface RunStyle { source: number; family: string | null; /** Bilgisayardaki en yakın yazı tipi; yazarken ekranda bu görünür. */ near: string; size: number; color: Color; bold: boolean; italic: boolean; stretch: number; track: number; /** Üst ve alt simgenin satırdan yüksekliği. */ rise?: number; /** Hangi harf olduğu dosyada yazmayan işaretlerin ekrandaki yazı tipi. */ drawn?: string }
 export interface EditRun { text: string; style: RunStyle }
 /** `soft`: satır, yazı sığmadığı için bitmiştir; paragraf sonraki satırda sürer. */
-export interface EditLine { runs: EditRun[]; rect: Rect; base: number; soft: boolean }
-export interface EditBlock { index: number; guard: string; kind: 'text' | 'image'; rect: Rect; angle: number; lines: EditLine[]; align: Align; pitch: number; fonts: string[]; nested: boolean }
-export interface EditPage { blocks: EditBlock[]; /** Yazıları resim ya da çizim olarak duran sayfa. */ scanned: boolean; families: string[] }
+export interface EditLine { runs: EditRun[]; rect: Rect; base: number; soft: boolean; /** Madde işaretinden sonraki yazının işarete uzaklığı; alt satırlar buradan başlar. */ hang?: number }
+export interface EditBlock { index: number; guard: string; kind: 'text' | 'image'; rect: Rect; angle: number; lines: EditLine[]; align: Align; pitch: number; fonts: string[]; nested: boolean; /** Tek satırlık yazının alt satıra geçmeden uzayabileceği genişlik. */ room?: number }
+export interface EditPage { blocks: EditBlock[]; /** Yazıları resim ya da çizim olarak duran sayfa. */ scanned: boolean; families: string[]; /** `RunStyle.drawn` adıyla kullanılan yazı tipleri. */ glyphs?: { family: string; data: Uint8Array }[] }
 /** `from`: satırın özgün sırası. `same`: satır hiç değişmedi, yalnızca yeri kayabilir. */
 export interface OutLine { from: number | null; same: boolean; runs: EditRun[]; /** Paragraf sonraki satırda sürüyor. */ soft?: boolean }
 export type BlockChange =

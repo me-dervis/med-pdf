@@ -2,11 +2,13 @@
  * Düzenleme kipi: sayfadaki yazıları satır ve paragraf kutularına ayırır, kutuda yapılan değişikliği sayfaya işler.
  * Bütün ölçüler ekranda görünen sayfaya göredir (sol üst köken, nokta). Değişmeyen satırların nesnelerine dokunulmaz.
  */
-import { SIDE_EFFECT } from '../shared/types'
+import { NO_ROOM, SIDE_EFFECT } from '../shared/types'
 import type { Align, BlockChange, Color, ContentEdit, EditBlock, EditLine, EditPage, EditRun, LiftWord, OutLine, Rect, RunStyle } from '../shared/types'
 import { bounds, commit, OBJ, rasterize, withAt } from './content'
 import { face, families, nearest, type Face } from './families'
+import { DRAWN, mathCodes, objectTexts, type Drawn, type Dotted } from './mend'
 import { PdfDocument, PdfError } from './pdf-document'
+import { pushDown, type Thing } from './push'
 import { subset } from './subset'
 
 const fail = (text: string): never => { throw new PdfError('FAILED', text) }
@@ -18,10 +20,10 @@ const put = (m: M6, x: number, y: number): [number, number] => [m[0] * x + m[2] 
 const ONE: M6 = [1, 0, 0, 1, 0, 0]
 
 interface Leaf { obj: number; form: number; /** Nesnenin içinde durduğu yerden ekrana. */ out: M6; top: number }
-interface Piece extends Leaf { text: string; x: number; end: number; base: number; size: number; style: RunStyle; key: string; font: number; name: string; alpha: number; angle: number; m: M6; blank: boolean; rect: Rect }
+interface Piece extends Leaf { text: string; x: number; end: number; base: number; size: number; style: RunStyle; key: string; font: number; name: string; alpha: number; angle: number; m: M6; blank: boolean; rect: Rect; /** Adı yazılmamış "i" içeriyor. */ fixed: boolean }
 interface Line { pieces: Piece[]; x: number; end: number; base: number; size: number }
 interface Block { view: EditBlock; lines: Line[]; leaf?: Leaf; /** Paragraf satırları iki yana yaslı. */ tight?: boolean }
-interface Sheet { blocks: Block[]; pieces: Piece[]; toUser: M6; w: number; h: number; scanned: boolean }
+interface Sheet { blocks: Block[]; pieces: Piece[]; toUser: M6; w: number; h: number; scanned: boolean; all: { leaf: Leaf; type: number; rect: Rect | null }[] }
 
 const matrixOf = (d: PdfDocument, o: number): M6 => d.withMem(24, (p) => d.m.FPDFPageObj_GetMatrix(o, p) ? Array.from({ length: 6 }, (_, i) => d.view().getFloat32(p + i * 4, true)) as M6 : ONE)
 const transform = (d: PdfDocument, o: number, m: M6): void => { d.m.FPDFPageObj_Transform(o, ...m) }
@@ -70,29 +72,36 @@ function fontBook(d: PdfDocument): (font: number) => { name: string; near: strin
 
 function readPieces(d: PdfDocument, tp: number, all: Leaf[]): Piece[] {
   const book = fontBook(d)
+  const read = objectTexts(d, tp)
+  const math = mathCodes(d, tp)
   const out: Piece[] = []
   for (const l of all) {
     if (d.m.FPDFPageObj_GetType(l.obj) !== OBJ.text) continue
     const mode = d.m.FPDFTextObj_GetTextRenderMode(l.obj)
     if (mode === 3 || mode === 7) continue
     // PDFium satır sonundaki tireyi özel bir işaretle verir.
-    const text = d.readUtf16((b, n) => d.m.FPDFTextObj_GetText(l.obj, tp, b, n)).replace(/[\u0002\ufffe\u00ad]/g, '-').replace(/[\u0000-\u001f\uffff]+/g, '').replace(/[\u00a0 ]+/g, ' ')
+    const { text: raw, fixed } = read(l.obj)
+    const own = d.drawn(d.m.FPDFTextObj_GetFont(l.obj))
+    let k = 0
+    const text = raw.replace(/[\u{10000}-\u{10ffff}]/gu, (c) => { const code = math.get(l.obj)?.[k++]; return code ? String.fromCharCode(DRAWN + code) : c }).replace(/[\u0002\ufffe\u00ad]/g, '-').replace(/[\u0000-\u001f\uffff]+/g, '').replace(/[\u00a0 ]+/g, ' ').replace(/[!-\u00ff]/g, (c) => own?.unnamed.has(c.charCodeAt(0)) ? String.fromCharCode(DRAWN + c.charCodeAt(0)) : c)
     if (!text) continue
     const m = mul(l.out, matrixOf(d, l.obj))
     const [w, tall] = [Math.hypot(m[0], m[1]), Math.abs(m[0] * m[3] - m[1] * m[2]) / (Math.hypot(m[0], m[1]) || 1)]
-    const raw = d.withMem(4, (p) => d.m.FPDFTextObj_GetFontSize(l.obj, p) ? d.view().getFloat32(p, true) : 0)
-    const size = raw * tall
+    const pt = d.withMem(4, (p) => d.m.FPDFTextObj_GetFontSize(l.obj, p) ? d.view().getFloat32(p, true) : 0)
+    const size = pt * tall
     if (!(size > 0.5) || !(w > 0)) continue
     const font = d.m.FPDFTextObj_GetFont(l.obj)
     const f = book(font)
+    const dot = fixed ? d.dotted(font) : null
     const [r, g, b, alpha] = d.withMem(16, (p) => d.m.FPDFPageObj_GetFillColor(l.obj, p, p + 4, p + 8, p + 12) ? [0, 4, 8, 12].map((k) => d.view().getUint32(p + k, true)) : [0, 0, 0, 255])
     const rect = seenRect(d, l) ?? { x: m[4], y: m[5] - size, w: 0, h: size }
     const blank = !text.trim()
     const chars = [...text]
-    const ink = chars.length > 1 && !blank ? rect.x + rect.w : 0
-    const natural = chars.reduce((s, c) => s + f.width(c.codePointAt(0)!), 0) * raw * w
+    // Bazı harflerin (matematik simgeleri) genişliği bilinmez; onlarda çizimin kendisi ölçülür.
+    const ink = !blank && (chars.length > 1 || !(f.width(chars[0].codePointAt(0)!) > 0)) ? rect.x + rect.w : 0
+    const natural = chars.reduce((s, c) => s + (dot && c === 'i' ? dot.width : own?.widths.get(c.codePointAt(0)! - DRAWN) ?? f.width(c.codePointAt(0)!)), 0) * pt * w
     const tail = text.length - text.trimEnd().length
-    const inner = natural - tail * f.width(32) * raw * w
+    const inner = natural - tail * f.width(32) * pt * w
     // Harf aralığı açılmış başlıklar, düzenlenince de açık kalır.
     const spaced = text.trim().includes(' ')
     // Aralığında boşluk olan yazıda fazlalık çoğu zaman sözcük arasıdır; yalnızca büyük harfli başlıkta harf aralığı sayılır.
@@ -100,13 +109,45 @@ function readPieces(d: PdfDocument, tp: number, all: Leaf[]): Piece[] {
     const angle = Math.abs(m[1]) < 0.02 * w && m[0] > 0 && m[3] < 0 ? 0 : Math.round((Math.atan2(m[1], m[0]) * 180) / Math.PI) || 180
     const slant = f.italic || Math.abs(m[2] / (m[3] || 1)) > 0.12
     const stretch = Math.round((w / tall) * 100) / 100
-    const style: RunStyle = { source: out.length, family: null, near: f.near, size: Math.round(size * 100) / 100, color: [r, g, b] as Color, bold: f.bold, italic: slant, stretch, track: Math.abs(track) > size * 0.04 && track > 0 && track < size ? Math.round(track * 100) / 100 : 0 }
-    out.push({ ...l, text, x: m[4], end: ink || m[4] + natural, base: m[5], size, style, font, name: f.name, alpha, angle, m, blank, rect, key: `${f.name} ${style.bold} ${style.size} ${style.color} ${stretch} ${slant}` })
+    const style: RunStyle = { ...(own ? { drawn: own.family } : {}), source: out.length, family: null, near: f.near, size: Math.round(size * 100) / 100, color: [r, g, b] as Color, bold: f.bold, italic: slant, stretch, track: Math.abs(track) > size * 0.04 && track > 0 && track < size ? Math.round(track * 100) / 100 : 0 }
+    out.push({ ...l, text, x: m[4], end: ink || m[4] + natural, base: m[5], size, style, font, name: f.name, alpha, angle, m, blank, rect, fixed, key: `${f.name} ${style.bold} ${style.size} ${style.color} ${stretch} ${slant}` })
   }
   return out
 }
 
 const BULLET = /^([•▪■●○◦‣·*–-]|[\uf000-\uf0ff]|\(?(\d{1,2}|[a-zA-Z])[.)])$/
+/** Üst ve alt simgeler (x², H₁, 25°) yanındaki yazının satırına katılır; üst üste duran kesirlere dokunulmaz. */
+function scripts(rows: Piece[][]): void {
+  const sizeOf = (r: Piece[]): number => Math.max(...r.map((p) => p.size))
+  const small = rows.flat().filter((p) => !p.blank).sort((a, b) => a.x - b.x)
+  for (const p of small) {
+    const home = rows.find((r) => r.includes(p))!
+    const host = rows.find((r) => {
+      const size = sizeOf(r)
+      return r !== home && p.size <= 0.85 * size && Math.abs(r[0].base - p.base) <= 0.6 * size && r.some((q) => !q.blank && q.x < p.x && p.x - q.end > -0.2 * size && p.x - q.end < 0.35 * size)
+    })
+    if (!host) continue
+    if (small.some((q) => q !== p && q.size <= 0.85 * sizeOf(host) && Math.abs(q.base - p.base) > 0.3 * p.size && Math.abs(q.base - p.base) < 2.4 * p.size && q.x < p.end - 0.2 * p.size && q.end > p.x + 0.2 * p.size)) continue
+    const rise = Math.round((host[0].base - p.base) * 100) / 100
+    home.splice(home.indexOf(p), 1)
+    p.style = { ...p.style, rise }
+    p.key += ` ${rise}`
+    host.push(p)
+  }
+  for (let i = rows.length - 1; i >= 0; i--) if (!rows[i].length) rows.splice(i, 1)
+}
+/** Satır madde işaretiyle başlıyorsa işaretten sonraki yazının işarete uzaklığı. */
+function hangOf(l: Line): number {
+  let text = ''
+  for (const [i, p] of l.pieces.entries()) {
+    text += p.text
+    if (!BULLET.test(text.trim())) return 0
+    const next = l.pieces.slice(i + 1).find((q) => !q.blank)
+    if (!next) return 0
+    if (next.x - p.end > 0.15 * p.size || /\s$/.test(p.text) || l.pieces[i + 1].blank) return next.x - l.x
+  }
+  return 0
+}
 function readLines(pieces: Piece[]): Line[] {
   const flat = pieces.filter((p) => !p.angle).sort((a, b) => a.base - b.base || a.x - b.x)
   const rows: Piece[][] = []
@@ -114,6 +155,7 @@ function readLines(pieces: Piece[]): Line[] {
     const row = rows.findLast((r, i) => i >= rows.length - 4 && Math.abs(r[0].base - p.base) <= 0.18 * Math.min(r[0].size, p.size))
     if (row) row.push(p); else rows.push([p])
   }
+  scripts(rows)
   const lines: Line[] = []
   for (const row of rows) {
     row.sort((a, b) => a.x - b.x)
@@ -122,7 +164,7 @@ function readLines(pieces: Piece[]): Line[] {
       while (now.length && now.at(-1)!.blank) now.pop()
       if (!now.length) return
       const size = Math.max(...now.map((p) => p.size))
-      lines.push({ pieces: now, x: now[0].x, end: Math.max(...now.map((p) => p.end)), base: now[0].base, size })
+      lines.push({ pieces: now, x: now[0].x, end: Math.max(...now.map((p) => p.end)), base: (now.find((p) => !p.blank && !p.style.rise) ?? now[0]).base, size })
     }
     // İki yana yaslı satırda sözcük araları hep geniştir; bunlar sütun arası sanılmaz.
     const gaps = row.slice(1).map((p, i) => p.x - row[i].end).filter((g, i) => g > 0.15 * row[i].size).sort((a, b) => a - b)
@@ -166,7 +208,10 @@ function runsOf(line: Line): EditRun[] {
 }
 const flatText = (runs: EditRun[]): string => runs.map((r) => r.text).join('')
 
-function boxes(lines: Line[]): Line[][] {
+function boxes(lines: Line[], paths: Rect[]): Line[][] {
+  // Tablonun yatay çizgisi satırları ayırır. Yazının altı çizili olabilir; o çizgi yazıdan geniş değildir.
+  const rules = paths.flatMap((r) => (r.h < 3 ? [r.y] : [r.y, r.y + r.h]).map((y) => ({ y, x: r.x, end: r.x + r.w })))
+  const ruled = (a: Line, b: Line): boolean => rules.some((r) => r.y > a.base && r.y < b.base - 0.4 * b.size && r.x < Math.min(a.x, b.x) - 1 && r.end > Math.max(a.end, b.end) + 1)
   const open: { list: Line[]; pitch: number }[] = []
   for (const l of [...lines].sort((a, b) => a.base - b.base || a.x - b.x)) {
     let best: (typeof open)[number] | null = null
@@ -175,9 +220,10 @@ function boxes(lines: Line[]): Line[][] {
       const pitch = l.base - last.base
       const big = Math.max(l.size, last.size)
       if (pitch < 0.6 * big || pitch > 1.75 * big || (b.pitch && pitch > b.pitch * 1.3) || Math.max(l.size, last.size) / Math.min(l.size, last.size) > 1.36) continue
-      if (l.x > last.end || l.end < last.x) continue
+      if (l.x > last.end || l.end < last.x || ruled(last, l)) continue
       const left = Math.min(...b.list.map((x) => x.x))
       const near = Math.abs(l.x - left) < 0.5 * big || Math.abs(l.x - last.x) < 0.5 * big || Math.abs((l.x + l.end) - (last.x + last.end)) < big || (Math.abs(l.end - last.end) < 0.5 * big && b.list.length > 0)
+        || (b.list.length === 1 && hangOf(last) > 0 && Math.abs(l.x - last.x - hangOf(last)) < 0.5 * big)
         || (b.list.length === 1 && last.x > l.x && last.x - l.x < 4 * big && last.end - last.x > 12 * big)
       if (near && (!best || last.base > best.list.at(-1)!.base)) best = b
     }
@@ -192,16 +238,24 @@ function view(lines: Line[], index: number): EditBlock {
   const [x, end] = [Math.min(...lines.map((l) => l.x)), Math.max(...lines.map((l) => l.end))]
   const slack = 0.35 * lines[0].size
   const all = (f: (l: Line) => boolean): boolean => lines.length > 1 && lines.every(f)
-  const [left, right] = [all((l) => l.x - x < slack), all((l) => end - l.end < slack)]
-  const full = lines.length > 2 && lines.slice(0, -1).filter((l) => end - l.end < slack).length >= (lines.length - 1) * 0.6 && lines.slice(1).every((l) => l.x - x < slack)
+    const hangs = lines.map(hangOf)
+  // Madde işaretli paragrafın alt satırları, işaretin değil yazının hizasındadır.
+  const edge = (l: Line): boolean => l.x - x < slack || lines.some((q, i) => hangs[i] > 0 && Math.abs(l.x - q.x - hangs[i]) < slack)
+  const [left, right] = [all(edge), all((l) => end - l.end < slack)]
+  const full = lines.length > 2 && lines.slice(0, -1).filter((l) => end - l.end < slack).length >= (lines.length - 1) * 0.6 && lines.slice(1).every(edge)
   const align: Align = full && lines.slice(0, -1).every((l) => end - l.end < 0.06 * l.size || end - l.end > 2 * l.size) ? 'justify' : left ? 'left' : right ? 'right' : all((l) => Math.abs(l.x + l.end - x - end) < slack * 2) ? 'center' : 'left'
   const [top, bottom] = [Math.min(...lines.map((l) => l.base - 0.95 * l.size)), Math.max(...lines.map((l) => l.base + 0.27 * l.size))]
   const runs = lines.map(runsOf)
+  const main = (list: EditRun[], last: boolean): RunStyle => { const flat = list.filter((q) => !q.style.rise); return ((last ? flat.at(-1) : flat[0]) ?? list[0]).style }
+  let rest: number | null = null
   const out = lines.map((l, i): EditLine => {
     const next = lines[i + 1]
     const word = next && flatText(runs[i + 1]).split(' ')[0].length * next.size * 0.5
-    return { runs: runs[i], rect: { x: l.x, y: l.base - 0.95 * l.size, w: l.end - l.x, h: 1.22 * l.size }, base: l.base,
-      soft: !!next && alike(runs[i].at(-1)!.style, runs[i + 1][0].style) && l.end + word + 0.25 * l.size > end && next.x - x < slack && lines.length > 1 && !/^\s*([•▪‣-]|\d+[.)])\s/.test(flatText(runs[i + 1])) }
+    const hang = hangs[i]
+    const from = rest ?? (hang ? l.x + hang : null)
+    const soft = !!next && alike(main(runs[i], true), main(runs[i + 1], false)) && l.end + word + 0.25 * l.size > end && (from === null ? next.x - x < slack : Math.abs(next.x - from) < slack) && !hangs[i + 1] && !/^\s*([•▪‣-]|\d+[.)])\s/.test(flatText(runs[i + 1]))
+    rest = soft ? from : null
+    return { runs: runs[i], ...(hang ? { hang } : {}), rect: { x: l.x, y: l.base - 0.95 * l.size, w: l.end - l.x, h: 1.22 * l.size }, base: l.base, soft }
   })
   // Paragraf arası boşluk, satır aralığını büyütmesin.
   const steps = lines.slice(1).map((l, i) => ({ by: l.base - lines[i].base, soft: out[i].soft }))
@@ -211,6 +265,18 @@ function view(lines: Line[], index: number): EditBlock {
   return { index, guard: `${out.map((l) => flatText(l.runs)).join('\n')}@${Math.round(x)},${Math.round(top)}`.slice(0, 400), kind: 'text', rect: { x, y: top, w: end - x, h: bottom - top }, angle: 0, lines: out, align, pitch, fonts, nested: lines.some((l) => l.pieces.some((p) => p.form)) }
 }
 
+/** Tek satırlık yazı sayfanın sağ boşluğuna, yanındaki yazıya ya da tablo çizgisine kadar uzar. */
+function makeRoom(blocks: EditBlock[], paths: Rect[], w: number): void {
+  const texts = blocks.filter((b) => b.kind === 'text' && !b.angle)
+  const edge = Math.min(w - 8, Math.max(...texts.map((b) => b.rect.x + b.rect.w), w - Math.max(8, Math.min(...texts.map((b) => b.rect.x)))))
+  for (const b of texts) {
+    const r = b.rect
+    const size = b.lines[0].runs[0]?.style.size ?? 12
+    const beside = (q: Rect): boolean => q.x >= r.x + r.w - 1 && Math.min(q.y + q.h, r.y + r.h) - Math.max(q.y, r.y) > 0.4 * Math.min(q.h, r.h)
+    const stops = [...blocks.filter((q) => q !== b && beside(q.rect)).map((q) => q.rect.x - 0.4 * size), ...paths.filter((q) => q.w < 4 && q.h > 0.6 * size && beside(q)).map((q) => q.x - 0.3 * size)]
+    b.room = Math.max(r.w, Math.min(edge, ...stops) - r.x)
+  }
+}
 function sheet(d: PdfDocument, page: number, tp: number): Sheet {
   return withAt(d, page, (at, w, h) => {
     const [o, x, y] = [at(0, 0), at(w, 0), at(0, h)]
@@ -218,7 +284,9 @@ function sheet(d: PdfDocument, page: number, tp: number): Sheet {
     const all = leaves(d, page, inv(toUser))
     const pieces = readPieces(d, tp, all)
     const blocks: Block[] = []
-    for (const lines of boxes(readLines(pieces))) {
+    const seen = all.map((leaf) => { const type = d.m.FPDFPageObj_GetType(leaf.obj); return { leaf, type, rect: type === OBJ.text ? null : seenRect(d, leaf) } })
+    const paths = seen.flatMap((x) => x.type === OBJ.path && x.rect ? [x.rect] : [])
+    for (const lines of boxes(readLines(pieces), paths)) {
       const v = view(lines, blocks.length)
       const soft = v.lines.filter((l) => l.soft)
       const edge = v.rect.x + v.rect.w
@@ -236,13 +304,15 @@ function sheet(d: PdfDocument, page: number, tp: number): Sheet {
     // Parça parça taranmış ya da yazıları çizgiye çevrilmiş sayfa da taranmış sayılır.
     const area = blocks.reduce((n, b) => n + (b.view.kind === 'image' ? b.view.rect.w * b.view.rect.h : 0), 0)
     const drawn = all.filter((l) => d.m.FPDFPageObj_GetType(l.obj) === OBJ.path).length
-    return { blocks, pieces, toUser, w, h, scanned: pieces.filter((p) => !p.blank).length < 3 && (cover || area > 0.6 * w * h || drawn > 60 || blocks.filter((b) => b.view.kind === 'image').length > 15) }
+    makeRoom(blocks.map((b) => b.view), paths, w)
+    return { blocks, pieces, toUser, w, h, all: seen, scanned: pieces.filter((p) => !p.blank).length < 3 && (cover || area > 0.6 * w * h || drawn > 60 || blocks.filter((b) => b.view.kind === 'image').length > 15) }
   })
 }
-export const editPage = (d: PdfDocument, index: number): EditPage => d.withText(index, (page, tp) => { const s = sheet(d, page, tp); return { blocks: s.blocks.map((b) => b.view), scanned: s.scanned, families: families() } })
+export const editPage = (d: PdfDocument, index: number): EditPage => d.withText(index, (page, tp) => { const s = sheet(d, page, tp); const glyphs = new Map<string, Uint8Array>(); for (const p of s.pieces) { const g = d.drawn(p.font); if (g) glyphs.set(g.family, g.data) } return { blocks: s.blocks.map((b) => b.view), scanned: s.scanned, families: families(), ...(glyphs.size ? { glyphs: [...glyphs].map(([family, data]) => ({ family, data })) } : {}) } })
 
 /** Harflerin ölçüsünü bilen ve sayfaya yazabilen yazı tipi. Belgedeki bir yazı tipi birkaç parça hâlinde gömülmüş olabilir; harf hangisindeyse o kullanılır. */
-interface Pen { width(text: string): number; /** Yazıyı, aynı yazı tipi nesnesiyle yazılan parçalara böler. */ parts(text: string): { font: number; text: string }[]; space: boolean; slant: boolean }
+interface Part { font: number; text: string; /** Harf yerine yazılacak numara. */ code?: number }
+interface Pen { width(text: string): number; /** Yazıyı, aynı yazı tipi nesnesiyle yazılan parçalara böler. */ parts(text: string): Part[]; space: boolean; slant: boolean }
 class Pens {
   private made = new Map<string, Pen>()
   private wanted = new Map<string, Set<number>>()
@@ -253,21 +323,36 @@ class Pens {
   constructor(private d: PdfDocument, private page: number, private s: Sheet) {
     for (const p of s.pieces) {
       const k = this.known.get(p.font) ?? new Set<string>()
-      for (const c of p.text) k.add(c)
+      const own = d.drawn(p.font)
+      for (const c of p.text) if (c.length === 1 && (c !== 'i' || !p.fixed) && !own?.widths.has(c.codePointAt(0)! - DRAWN)) k.add(c)
       this.known.set(p.font, k)
       const t = this.twins.get(p.name) ?? []
       if (!t.includes(p.font)) t.push(p.font)
       this.twins.set(p.name, t)
     }
   }
+  private dots = new Map<number, Dotted | null>()
+  private dot(font: number): Dotted | null { let v = this.dots.get(font); if (v === undefined) { v = this.d.dotted(font); this.dots.set(font, v) } return v }
+  private marks = new Map<number, Drawn | null>()
+  private mark(font: number): Drawn | null { let v = this.marks.get(font); if (v === undefined) { v = this.d.drawn(font); this.marks.set(font, v) } return v }
+  /** Adı yazılmamış harfler, harf olarak değil numarasıyla yazılır. */
+  private coded(font: number, c: string): { code: number; width: number } | null {
+    const code = c.codePointAt(0)! - DRAWN
+    const width = code > 0 && code < 256 ? this.mark(font)?.widths.get(code) : undefined
+    if (width !== undefined) return { code, width }
+    return c === 'i' && !this.known.get(font)?.has('i') ? this.dot(font) : null
+  }
   /** Belgenin kendi yazı tipi bu harfi yazabiliyor mu? Gömülü tipte çoğu zaman yalnızca belgede geçen harfler bulunur. */
   private fontFor(p: Piece, c: string): number {
     const all = [p.font, ...this.twins.get(p.name)!]
-    return all.find((f) => this.known.get(f)!.has(c)) ?? all.find((f) => this.prove(f, c)) ?? 0
+    return all.find((f) => this.known.get(f)!.has(c)) ?? all.find((f) => this.coded(f, c)) ?? all.find((f) => this.prove(f, c)) ?? 0
   }
   private own(st: RunStyle, text: string): Piece | null {
     const p = this.s.pieces[st.source]
-    if (!p || st.family || st.bold !== p.style.bold || st.italic !== p.style.italic) return null
+    if (!p) return null
+    // Hangi harf olduğu bilinmeyen işaret, yazı tipi değiştirilse de belgedeki çizimiyle kalır.
+    if ([...text].every((c) => this.mark(p.font)?.widths.has(c.codePointAt(0)! - DRAWN))) return p
+    if (st.family || st.bold !== p.style.bold || st.italic !== p.style.italic) return null
     return [...new Set(text)].every((c) => c === ' ' || this.fontFor(p, c)) ? p : null
   }
   /** Harf yazı tipinde gerçekten var mı: çizimi boş olmamalı ve geri okununca aynı harf çıkmalı. */
@@ -278,7 +363,8 @@ class Pens {
     const { m } = this.d
     const code = c.codePointAt(0)!
     let ok = false
-    if (code <= 0xffff && advance(this.d, font, code, 10) > 0) {
+    // Adı yazılmamış harfin yerinde görünen işaret, o yazı tipinde aslında yoktur.
+    if (code <= 0xffff && this.dot(font)?.code !== code && !this.mark(font)?.unnamed.has(code) && advance(this.d, font, code, 10) > 0) {
       const path = m.FPDFFont_GetGlyphPath(font, code, 10)
       if (path && m.FPDFGlyphPath_CountGlyphSegments(path) > 0) {
         const o = m.FPDFPageObj_CreateTextObj(this.d.doc, font, 10)
@@ -296,6 +382,7 @@ class Pens {
     this.tried.set(key, ok)
     return ok
   }
+  owns(r: EditRun): boolean { return r.text.split(/([\ue000-\uf8ff]+)/).every((t) => !t || !!this.own(r.style, t)) }
   private familyOf(st: RunStyle): string { const p = this.s.pieces[st.source]; return st.family ?? (p ? nearest(p.name, Math.max(0, this.d.m.FPDFFont_GetFlags(p.font))) : families()[0]) }
   /** Yazılacak bütün harfler önce bildirilir ki yazı tipi bir kez ve küçük gömülsün. */
   want(st: RunStyle, text: string): void {
@@ -331,7 +418,7 @@ class Pens {
     const space = !p || (this.known.get(p.font)!.has(' ') && gap > 0.12 && gap < 0.7 && blank(p.font))
     const width = (c: string): number => {
       let v = widths.get(c)
-      if (v === undefined) { v = c === ' ' ? (space ? advance(d, p?.font ?? fresh, 32, 1000) / 1000 : GAP) : advance(d, fontOf(c), c.codePointAt(0)!, 1000) / 1000; widths.set(c, v) }
+      if (v === undefined) { v = c === ' ' ? (space ? advance(d, p?.font ?? fresh, 32, 1000) / 1000 : GAP) : (p && this.coded(fontOf(c), c)?.width) || advance(d, fontOf(c), c.codePointAt(0)!, 1000) / 1000; widths.set(c, v) }
       return v
     }
     pen = {
@@ -340,8 +427,8 @@ class Pens {
       slant: p ? Math.abs(p.m[2] / (p.m[3] || 1)) > 0.12 : f!.slant,
       width: (t) => [...t].reduce((n, c) => n + width(c), 0),
       parts: (t) => {
-        const out: { font: number; text: string }[] = []
-        for (const c of t) { const font = c === ' ' ? out.at(-1)?.font ?? (p?.font ?? fresh) : fontOf(c); const l = out.at(-1); if (l?.font === font) l.text += c; else out.push({ font, text: c }) }
+        const out: Part[] = []
+        for (const c of t) { const font = c === ' ' ? out.at(-1)?.font ?? (p?.font ?? fresh) : fontOf(c); const l = out.at(-1); const code = p ? this.coded(font, c)?.code : undefined; if (l && l.font === font && l.code === undefined && code === undefined) l.text += c; else out.push({ font, text: c, code }) }
         return out
       }
     }
@@ -381,16 +468,22 @@ function glue(a: Word[], b: Word[]): Word[] {
   }
   return [...a.slice(0, -1), x.gap ? x : { runs: [...x.runs, { text: ' ', style: end.style }], gap: true }, ...b]
 }
-interface Laid { from: number | null; same: boolean; runs: EditRun[]; soft: boolean }
+interface Laid { from: number | null; same: boolean; runs: EditRun[]; soft: boolean; /** Satırın ve sığmayıp altına geçenlerin kutunun soluna uzaklığı. */ at: number; rest: number }
 /** Uzayan satırdan taşan sözcükler sonraki satıra geçer, kısalan satıra sonrakinden sözcük gelir. Değişmeyen satırlarda durur. */
 function flow(pens: Pens, lines: OutLine[], view: EditBlock | null, whole: number, all: boolean): Laid[] {
-  const todo: Laid[] = lines.map((l, i) => ({ from: l.from, same: l.same && !all, runs: l.runs, soft: l.soft ?? (l.from !== null && !!view?.lines[l.from]?.soft && lines[i + 1]?.from === l.from + 1) }))
+  const place = (from: number | null): { at: number; rest: number } => {
+    if (from === null || !view || (view.align !== 'left' && view.align !== 'justify')) return { at: 0, rest: 0 }
+    const l = view.lines[from]
+    const at = all ? 0 : l.rect.x - view.rect.x
+    return { at, rest: !all && l.soft && view.lines[from + 1] ? view.lines[from + 1].rect.x - view.rect.x : at + (l.hang ?? 0) }
+  }
+  const todo: Laid[] = lines.map((l, i) => ({ ...place(l.from), from: l.from, same: l.same && !all, runs: l.runs, soft: l.soft ?? (l.from !== null && !!view?.lines[l.from]?.soft && lines[i + 1]?.from === l.from + 1) }))
   const out: Laid[] = []
   while (todo.length) {
     const l = todo.shift()!
     if (l.same) { out.push(l); continue }
     // İçeriden başlayan satıra daha az yazı sığar.
-    const limit = whole - (l.from !== null && view && !all && view.lines.length > 1 && (view.align === 'left' || view.align === 'justify') ? view.lines[l.from].rect.x - view.rect.x : 0)
+    const limit = whole - l.at
     let list = words(l.runs)
     const size = (w: Word[]): number => wide(pens, trimmed(join(w)))
     const over: Word[] = []
@@ -398,7 +491,7 @@ function flow(pens: Pens, lines: OutLine[], view: EditBlock | null, whole: numbe
     if (over.length) {
       const next = l.soft ? todo[0] : undefined
       if (next) { next.runs = join(glue(over, words(next.runs))); next.same = false }
-      else todo.unshift({ from: null, same: false, runs: join(over), soft: false })
+      else todo.unshift({ from: null, same: false, runs: join(over), soft: false, at: l.rest, rest: l.rest })
       l.soft = true
     } else while (l.soft && todo[0]) {
       const next = words(todo[0].runs)
@@ -423,11 +516,11 @@ function write(d: PdfDocument, page: number, pens: Pens, toUser: M6, runs: EditR
     const st = r.style
     // Harf arası açıksa harf harf, boşluğu olmayan yazı tipinde ve yaslı satırda sözcük sözcük yazılır.
     const parts = st.track ? [...r.text] : !pen.space || spread ? r.text.split(/(?<= )|(?= )/) : [r.text]
-    for (const { text: part, font } of parts.flatMap((x) => pen.parts(x))) {
+    for (const { text: part, font, code } of parts.flatMap((x) => pen.parts(x))) {
       if (part.trim()) {
         const o = m.FPDFPageObj_CreateTextObj(d.doc, font, st.size)
-        if (!o || !d.withUtf16(part, (p) => m.FPDFText_SetText(o, p))) fail('Yazı eklenemedi.')
-        const own = mul(toUser, [st.stretch, 0, pen.slant ? 0.21 : 0, -1, at, base])
+        if (!o || !(code === undefined ? d.withUtf16(part, (p) => m.FPDFText_SetText(o, p)) : d.withMem(4, (p) => { d.view().setUint32(p, code, true); return m.FPDFText_SetCharcodes(o, p, 1) }))) fail('Yazı eklenemedi.')
+        const own = mul(toUser, [st.stretch, 0, pen.slant ? 0.21 : 0, -1, at, base - (st.rise ?? 0)])
         d.withMem(24, (p) => { own.forEach((v, i) => d.view().setFloat32(p + i * 4, v, true)); m.FPDFPageObj_SetMatrix(o, p) })
         m.FPDFPageObj_SetFillColor(o, ...st.color, spot.alpha)
         m.FPDFPage_InsertObjectAtIndex(page, o, spot.top++)
@@ -441,9 +534,27 @@ function drop(d: PdfDocument, page: number, l: Leaf): void {
   d.m.FPDFPageObj_Destroy(l.obj)
 }
 /** Ekran ölçüsündeki bir dönüşümü, nesnenin kendi yerinde uygular. */
-const shift = (d: PdfDocument, l: Leaf, t: M6): void => transform(d, l.obj, mul(inv(l.out), mul(t, l.out)))
+const shift = (d: PdfDocument, l: Leaf, t: M6): void => { const m = mul(inv(l.out), mul(t, l.out)); transform(d, l.obj, m); d.m.FPDFPageObj_TransformClipPath(l.obj, ...m) }
 
-function setText(d: PdfDocument, page: number, s: Sheet, b: Block, c: Extract<BlockChange, { do: 'text' }>): Rect {
+/** Uzayan kutunun altındaki yazı, resim ve çizgileri aşağı kaydırır. */
+function makeWay(d: PdfDocument, s: Sheet, b: Block, from: number, to: number, base: number, by: number, force: boolean): boolean {
+  const things: (Thing & { leaves: Leaf[] })[] = []
+  for (const o of s.blocks) if (o !== b && o.view.kind === 'text') things.push({ rect: o.view.rect, kind: 'text', leaves: o.leaf ? [o.leaf] : o.lines.flatMap((l) => l.pieces) })
+  for (const x of s.all) if (x.rect && x.type !== OBJ.text) things.push({ rect: x.rect, kind: x.type === OBJ.path ? 'path' : 'image', leaves: [x.leaf] })
+  const p = pushDown(things, s, b.view.rect, from, to, base, by, b.view.pitch)
+  if (p.over && !force) fail(NO_ROOM)
+  for (const m of p.moves) for (const l of things[m.index].leaves) shift(d, l, [1, 0, 0, 1, 0, m.down])
+  for (const g of p.grows) {
+    const { rect: r, leaves: [l] } = things[g.index]
+    // Bütün tabloyu tek çizimde taşıyan çerçeve uzatılınca satırları kayar; ona dokunulmaz.
+    if (d.m.FPDFPath_CountSegments(l.obj) > 12) continue
+    const k = (r.h + g.by) / r.h
+    shift(d, l, [1, 0, 0, k, 0, r.y * (1 - k)])
+  }
+  return p.moves.length + p.grows.length > 0
+}
+
+function setText(d: PdfDocument, page: number, s: Sheet, b: Block, c: Extract<BlockChange, { do: 'text' }>, force: boolean): Rect {
   const v = b.view
   if (!b.lines.length) fail('Eğik yazı yerinde değiştirilemez; silip yeniden yazabilirsin.')
   const pens = new Pens(d, page, s)
@@ -454,14 +565,15 @@ function setText(d: PdfDocument, page: number, s: Sheet, b: Block, c: Extract<Bl
   const x0 = c.x ?? v.rect.x
   const box = c.width ?? v.rect.w
   // Tek satırlık kutu yazıldıkça sayfa kenarına kadar uzar.
-  const limit = Math.max(12, single && c.align === 'left' ? s.w - x0 - 8 : single ? s.w : Math.max(box, 1))
+  // Kendi yazı tipiyle yeniden yazılan satır, aralık farkı yüzünden kıl payı taşıp bölünmesin.
+  const own = c.width !== undefined || single ? 0 : Math.max(0, ...c.lines.flatMap((l) => l.same || l.from === null ? [] : [v.lines[l.from]]).filter((l) => l.runs.every((r) => pens.owns(r))).map((l) => wide(pens, l.runs) * 1.002))
+  const limit = Math.max(12, own, single && c.align === 'left' ? v.room ?? s.w - x0 - 8 : single ? s.w : Math.max(box, 1))
   const laid = flow(pens, c.lines, v, limit, c.width !== undefined)
   const realign = c.align !== v.align || c.x !== undefined || c.width !== undefined
   const first = b.lines[0].pieces[0]
   const spot: Spot = { top: Math.min(first.top + (first.form ? 1 : 0), d.m.FPDFPage_CountObjects(page)), alpha: first.alpha }
   let y = v.lines[0].base
   let prev: Laid | null = null
-  let side = x0
   const kept = new Set<Piece>()
   const jobs: { l: Laid; x: number; y: number; spread: number }[] = []
   laid.forEach((l, i) => {
@@ -471,15 +583,13 @@ function setText(d: PdfDocument, page: number, s: Sheet, b: Block, c: Extract<Bl
       y += gap * c.spread * (l.same ? 1 : grown)
     }
     // Paragrafa eklenen satır, paragrafın öteki satırlarıyla aynı hizadan başlar.
-    const before = prev as Laid | null
-    if (l.from === null && before?.soft) side = before.from !== null && v.lines[before.from].soft ? v.lines[before.from + 1].rect.x : side
-    else side = l.from !== null ? v.lines[l.from].rect.x : x0
+    const side = x0 + (c.align === v.align ? l.at : 0)
     prev = l
     const old = l.from === null ? null : b.lines[l.from]
     const w = l.same && old ? old.end - old.x : wide(pens, l.runs)
     const next = laid[i + 1]
     const just = (c.align === 'justify' || (c.align === v.align && !!b.tight)) && l.soft && !!next
-    const x = c.align === 'center' ? x0 + (box - w) / 2 : c.align === 'right' ? x0 + box - w : !realign ? side : x0
+    const x = just ? side : c.align === 'center' ? x0 + (box - w) / 2 : c.align === 'right' ? x0 + box - w : side
     if (l.same && old && !(just && realign)) {
       const [dx, dy] = [c.align === v.align && !realign ? 0 : x - old.x, y - old.base]
       if (Math.abs(dx) > 0.01 || Math.abs(dy) > 0.01) for (const p of old.pieces) shift(d, p, [1, 0, 0, 1, dx, dy])
@@ -487,11 +597,14 @@ function setText(d: PdfDocument, page: number, s: Sheet, b: Block, c: Extract<Bl
       return
     }
     const gaps = flatText(l.runs).split(' ').length - 1
-    jobs.push({ l, x: just ? x0 : x, y, spread: just && gaps ? Math.max(0, (box - w) / gaps) : 0 })
+    jobs.push({ l, x, y, spread: just && gaps ? Math.max(0, (box - (side - x0) - w) / gaps) : 0 })
   })
   for (const j of jobs) write(d, page, pens, s.toUser, j.l.runs, j.x, j.y, spot, j.spread)
   for (const l of b.lines) for (const p of l.pieces) if (!kept.has(p)) drop(d, page, p)
   const [from, to] = [Math.min(v.rect.x, x0, ...jobs.map((j) => j.x)), Math.max(v.rect.x + v.rect.w, x0 + box, ...jobs.map((j) => j.x + wide(pens, j.l.runs)))]
+  const base = v.lines.at(-1)!.base
+  const pushed = y - base > 1 && makeWay(d, s, b, from, Math.max(...jobs.map((j) => j.x + wide(pens, j.l.runs)), v.rect.x + v.rect.w), base, y - base, force)
+  if (pushed) return { x: 0, y: v.rect.y - 4, w: s.w, h: s.h }
   return { x: from, y: v.rect.y - 4, w: to - from, h: Math.max(v.rect.h, y - v.rect.y + v.lines[0].runs[0].style.size) + 8 }
 }
 
@@ -525,7 +638,7 @@ export function blockEdit(d: PdfDocument, e: Extract<ContentEdit, { type: 'block
     const [cx, cy] = [r.x + r.w / 2, r.y + r.h / 2]
     const move = (t: M6): void => { for (const l of own) shift(d, l, t); const p = [[r.x, r.y], [r.x + r.w, r.y], [r.x, r.y + r.h], [r.x + r.w, r.y + r.h]].map(([x, y]) => put(t, x, y)); const [x, y] = [Math.min(...p.map((q) => q[0])), Math.min(...p.map((q) => q[1]))]; touched.push({ x, y, w: Math.max(...p.map((q) => q[0])) - x, h: Math.max(...p.map((q) => q[1])) - y }) }
     touched.push(r)
-    if (c.do === 'text') touched.push(setText(d, page, s, b, c))
+    if (c.do === 'text') touched.push(setText(d, page, s, b, c, !!e.force))
     else if (c.do === 'move') move([1, 0, 0, 1, c.dx, c.dy])
     else if (c.do === 'fit') { const [kx, ky] = [c.rect.w / r.w, c.rect.h / r.h]; if (!(kx > 0.01 && ky > 0.01)) fail('Boyut çok küçük.'); move([kx, 0, 0, ky, c.rect.x - r.x * kx, c.rect.y - r.y * ky]) }
     else if (c.do === 'turn') { const k = Math.sign(c.by); move([0, k, -k, 0, cx + k * cy, cy - k * cx]) }

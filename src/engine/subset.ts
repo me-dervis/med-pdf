@@ -3,7 +3,8 @@ interface Table { at: number; size: number }
 
 const tag = (b: Buffer, at: number): string => b.toString('latin1', at, at + 4)
 export function tables(b: Buffer): Map<string, Table> | null {
-  if (b.length < 12 || b.readUInt32BE(0) !== 0x00010000) return null
+  // Mac'in yazdığı tiplerin başında sürüm yerine "true" yazar.
+  if (b.length < 12 || (b.readUInt32BE(0) !== 0x00010000 && tag(b, 0) !== 'true')) return null
   const n = b.readUInt16BE(4)
   const map = new Map<string, Table>()
   for (let i = 0; i < n; i++) { const p = 12 + i * 16; const t = { at: b.readUInt32BE(p + 8), size: b.readUInt32BE(p + 12) }; if (t.at + t.size > b.length) return null; map.set(tag(b, p), t) }
@@ -52,11 +53,21 @@ export function glyphs(b: Buffer): (c: number) => number {
   }
 }
 
+/** Mac'in gömdüğü tipte bulunmayan, ekranın ise beklediği ölçü tablosu. */
+function os2(b: Buffer, all: Map<string, Table>): Buffer {
+  const o = Buffer.alloc(78)
+  const h = all.get('hhea')!.at
+  const [up, down] = [b.readInt16BE(h + 4), b.readInt16BE(h + 6)]
+  o.writeUInt16BE(400, 4); o.writeUInt16BE(5, 6); o.writeUInt16BE(0x40, 62)
+  o.writeUInt16BE(0xe000, 64); o.writeUInt16BE(0xe0ff, 66)
+  o.writeInt16BE(up, 68); o.writeInt16BE(down, 70); o.writeUInt16BE(Math.max(0, up), 74); o.writeUInt16BE(Math.max(0, -down), 76)
+  return o
+}
 /** Şekil numaraları korunur; kullanılmayan şekillerin çizimi ve yazıyla ilgisi olmayan tablolar atılır. */
-export function subset(b: Buffer, chars: number[]): Buffer {
+export function subset(b: Buffer, chars: number[], given?: Map<number, number>): Buffer {
   const all = tables(b)
   if (!all) throw new Error('Bu yazı tipi kullanılamıyor.')
-  const find = glyphs(b)
+  const find = given ? (c: number): number => given.get(c) ?? 0 : glyphs(b)
   const [glyf, loca] = [all.get('glyf')!, all.get('loca')!]
   const long = b.readInt16BE(all.get('head')!.at + 50) === 1
   const count = b.readUInt16BE(all.get('maxp')!.at + 4)
@@ -108,7 +119,7 @@ export function subset(b: Buffer, chars: number[]): Buffer {
   const post = Buffer.alloc(32)
   take('post')?.copy(post, 0, 0, 32)
   post.writeUInt32BE(0x00030000, 0)
-  const out: [string, Buffer][] = ([['OS/2', take('OS/2')], ['cmap', c], ['cvt ', take('cvt ')], ['fpgm', take('fpgm')], ['glyf', Buffer.concat(parts)], ['head', head], ['hhea', take('hhea')], ['hmtx', take('hmtx')], ['loca', newLoca], ['maxp', take('maxp')], ['name', take('name')], ['post', post], ['prep', take('prep')]] as [string, Buffer | null][])
+  const out: [string, Buffer][] = ([['OS/2', take('OS/2') ?? (given ? os2(b, all) : null)], ['cmap', c], ['cvt ', take('cvt ')], ['fpgm', take('fpgm')], ['glyf', Buffer.concat(parts)], ['head', head], ['hhea', take('hhea')], ['hmtx', take('hmtx')], ['loca', newLoca], ['maxp', take('maxp')], ['name', take('name') ?? (given ? Buffer.from([0, 0, 0, 0, 0, 6]) : null)], ['post', post], ['prep', take('prep')]] as [string, Buffer | null][])
     .filter((x): x is [string, Buffer] => !!x[1])
   const dir = Buffer.alloc(12 + out.length * 16)
   const p2 = 2 ** Math.floor(Math.log2(out.length))

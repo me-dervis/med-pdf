@@ -1,7 +1,10 @@
 import { readFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { beforeAll, expect, test } from 'vitest'
-import { newDocument } from '../src/engine/appearance'
+import { PDFName, PDFRawStream, rgb } from '@cantoo/pdf-lib'
+import { FONTS, newDocument } from '../src/engine/appearance'
+import { glyphs, subset, tables } from '../src/engine/subset'
+import { pushDown, type Thing } from '../src/engine/push'
 import { loadPdfium, PdfDocument } from '../src/engine/pdf-document'
 import { modelOf, outLines, plainText } from '../src/shared/edit-model'
 import type { BlockChange, EditBlock } from '../src/shared/types'
@@ -118,3 +121,122 @@ test('taranmış sayfa düzenlenebilir olur: yazılar yazıya döner, çizgi ve 
   expect(dark(Math.round(60 * k), Math.round(199 * k), Math.round(540 * k), Math.round(205 * k))).toBeGreaterThan(300)
   expect(dark(Math.round(345 * k), Math.round(520 * k), Math.round(455 * k), Math.round(565 * k))).toBeGreaterThan(2000)
 }, 60_000)
+
+/** Mac'in yazdığı gibi bir belge: harfler 33'ten başlayan numaralarla yazılır, noktalı "i"nin adı belirtilmez. */
+async function macSample(lines: string[], first = ''): Promise<Uint8Array> {
+  const { doc } = await newDocument(false)
+  const letters = [...new Set(['ı', ...'abcd(', ...lines.join('')])].filter((c) => c !== ' ')
+  letters.splice(letters.indexOf('i'), 1)
+  if (first) { letters.splice(letters.indexOf(first), 1); letters.unshift(first) } // 33 = "!"
+  letters.splice(7, 0, 'i') // 33 + 7 = "("
+  const full = FONTS.regular()
+  const small = subset(Buffer.from(full), letters.map((c) => c.codePointAt(0)!))
+  const find = glyphs(Buffer.from(full))
+  const head = tables(small)!.get('cmap')!
+  const map = Buffer.alloc(head.size)
+  ;[0, 1, 1, 0, 0, 12, 6, 10 + letters.length * 2, 0, 33, letters.length, ...letters.map((c) => find(c.codePointAt(0)!))].forEach((v, i) => map.writeUInt16BE(v, i * 2))
+  map.copy(small, head.at)
+  small.write('true', 0, 'latin1')
+  const t = tables(small)!
+  const em = small.readUInt16BE(t.get('head')!.at + 18)
+  const width = (c: string): number => Math.round((small.readUInt16BE(t.get('hmtx')!.at + find(c.codePointAt(0)!) * 4) * 1000) / em)
+  const ctx = doc.context
+  const hex = (n: number, l: number): string => n.toString(16).padStart(l, '0')
+  const named = letters.map((c, i) => [c, 33 + i] as const).filter(([c]) => c !== 'i' && c !== first)
+  const uni = ctx.register(ctx.flateStream(`/CIDInit /ProcSet findresource begin 12 dict begin begincmap /CMapName /X def /CMapType 2 def 1 begincodespacerange <00> <FF> endcodespacerange ${named.length} beginbfchar ${named.map(([c, n]) => `<${hex(n, 2)}> <${hex(c.codePointAt(0)!, 4)}>`).join(' ')} endbfchar endcmap end end`))
+  const file = ctx.register(ctx.flateStream(small, { Length1: small.length }))
+  const about = ctx.register(ctx.obj({ Type: 'FontDescriptor', FontName: 'AAAAAB+Arimo', Flags: 4, FontBBox: [-500, -300, 1500, 1000], ItalicAngle: 0, Ascent: 905, Descent: -212, CapHeight: 700, StemV: 80, FontFile2: file }))
+  const font = ctx.register(ctx.obj({ Type: 'Font', Subtype: 'TrueType', BaseFont: 'AAAAAB+Arimo', FontDescriptor: about, ToUnicode: uni, FirstChar: 33, LastChar: 32 + letters.length, Widths: letters.map(width) }))
+  const page = doc.addPage([595, 842])
+  let ops = ''
+  lines.forEach((l, i) => { let x = 70; for (const w of l.split(' ')) { ops += `BT /M1 12 Tf ${x.toFixed(2)} ${700 - i * 15} Td <${[...w].map((c) => hex(33 + letters.indexOf(c), 2)).join('')}> Tj ET\n`; x += [...w].reduce((n, c) => n + width(c), 0) * 0.012 + 3.12 } })
+  page.node.set(PDFName.of('Resources'), ctx.obj({ Font: { M1: font } }))
+  page.node.set(PDFName.of('Contents'), ctx.register(PDFRawStream.of(ctx.obj({}), new TextEncoder().encode(ops))))
+  return doc.save()
+}
+const MAC = ['deneylerin (ilk) bitiş enerjileri birbirine yakın', 'ikinci dizi için']
+test('Mac belgesinde adı yazılmamış i harfi her yerde doğru okunur, gerçek parantez bozulmaz', async () => {
+  const d = PdfDocument.open(env.m, await macSample(MAC))
+  expect(d.editPage(0).blocks.map(textOf).join(' ')).toBe(MAC.join(' '))
+  expect(d.text(0).map((r) => r.text).join(' ').replace(/ +/g, ' ').trim()).toBe(MAC.join(' '))
+  expect(d.pageText(0)).toContain('enerjileri')
+  expect(d.search('birbirine')).toHaveLength(1)
+  expect(d.search('(ilk)')).toHaveLength(1)
+})
+test('Mac belgesinde düzenlenen satır, i harfini belgenin kendi çizimiyle yazar', async () => {
+  const d = PdfDocument.open(env.m, await macSample(MAC))
+  const b = find(d, 'deneylerin')
+  await change(d, b, rewrite(b, 'yakın', 'iyi dizi'))
+  const again = PdfDocument.open(env.m, d.save(false))
+  const now = find(again, 'deneylerin')
+  expect(textOf(now)).toContain('birbirine iyi dizi')
+  expect(now.fonts).toEqual(['Arimo'])
+  const [a, c] = [d, again].map((x) => x.render(0, 2).data)
+  expect(Buffer.compare(Buffer.from(a), Buffer.from(c))).toBe(0)
+})
+
+test('adı bilinmeyen rakam belgenin kendi çizimiyle gösterilir ve öyle yazılır', async () => {
+  const lines = ['ölçüm 7 numara dizi', '', '', 'ikinci satır']
+  const d = PdfDocument.open(env.m, await macSample(lines, '7'))
+  const e = d.editPage(0)
+  const b = find(d, 'numara')
+  expect(textOf(b)).toContain('ölçüm \ue021 numara dizi')
+  expect(e.glyphs?.map((g) => g.family)).toEqual([b.lines[0].runs[0].style.drawn])
+  await change(d, b, rewrite(b, 'dizi', 'satır'))
+  const again = PdfDocument.open(env.m, d.save(false))
+  expect(textOf(find(again, 'numara'))).toContain('ölçüm \ue021 numara satır')
+  // Aynı belge baştan bu yazıyla kurulsaydı sayfa birebir böyle görünürdü.
+  const want = PdfDocument.open(env.m, await macSample([lines[0].replace('dizi', 'satır'), ...lines.slice(1)], '7')).render(0, 1).data
+  const got = again.render(0, 1).data
+  let off = 0
+  for (let i = 0; i < want.length; i += 4) if (Math.abs(want[i] - got[i]) > 120) off++
+  expect(off).toBeLessThan(60)
+})
+test('uzayan madde alttakileri aşağı iter, tablo çerçevesi birlikte iner', async () => {
+  const { doc, font } = await newDocument(false)
+  const p = doc.addPage([595, 842])
+  ;['Sıcaklık: 25', 'Kütle: 1,5 kg', 'Yükseklik: 0,5 m'].forEach((t, i) => { p.drawText('•', { x: 88, y: 700 - i * 24, size: 12, font }); p.drawText(t, { x: 106, y: 700 - i * 24, size: 12, font }) })
+  p.drawText('m', { x: 300, y: 640, size: 12, font }); p.drawText('2', { x: 300 + font.widthOfTextAtSize('m', 12), y: 645, size: 8, font })
+  p.drawRectangle({ x: 88, y: 560, width: 300, height: 40, borderColor: rgb(0, 0, 0), borderWidth: 1 })
+  p.drawText('Hücre', { x: 95, y: 575, size: 12, font })
+  p.drawText('Sayfa 1', { x: 280, y: 20, size: 9, font })
+  const d = PdfDocument.open(env.m, await doc.save())
+  expect(textOf(find(d, 'm2'))).toBe('m2')
+  const old = Object.fromEntries(['Kütle', 'Yükseklik', 'm2', 'Hücre', 'Sayfa'].map((t) => [t, find(d, t).rect.y]))
+  const b = find(d, 'Sıcaklık')
+  await change(d, b, rewrite(b, '25', 'deney boyunca oda sıcaklığında tutulan örneklerin yüzeyinden ölçülen ortalama değer yirmi beş derecedir ve bütün örneklerde aynıdır'))
+  const again = PdfDocument.open(env.m, d.save(false))
+  const now = find(again, 'Sıcaklık')
+  expect(now.lines).toHaveLength(2)
+  // İkinci satır işaretin değil, yazının altından başlar; sağ boşluğa taşmaz.
+  expect(now.lines[1].rect.x).toBeCloseTo(106, 0)
+  expect(now.rect.x + now.rect.w).toBeLessThan(595 - 80)
+  const by = find(again, 'Kütle').rect.y - old['Kütle']
+  expect(by).toBeGreaterThan(12)
+  for (const t of ['Yükseklik', 'm2', 'Hücre']) expect(find(again, t).rect.y - old[t]).toBeCloseTo(by, 0)
+  expect(find(again, 'Sayfa').rect.y).toBeCloseTo(old.Sayfa, 1)
+})
+test('sayfaya sığmayan uzama önce sorulur', async () => {
+  const { doc, font } = await newDocument(false)
+  const p = doc.addPage([595, 200])
+  for (let i = 0; i < 9; i++) p.drawText(`${i} numaralı satır`, { x: 70 + (i % 2) * 40, y: 170 - i * 17, size: 12, font })
+  const d = PdfDocument.open(env.m, await doc.save())
+  const b = find(d, '0 numaralı')
+  const c = rewrite(b, '0 numaralı', 'uzun sözcükler '.repeat(40).trim())
+  expect(() => change(d, b, c)).toThrow(/sığmıyor/)
+})
+
+const box = (x: number, y: number, w: number, h: number, kind: Thing['kind'] = 'text'): Thing => ({ rect: { x, y, w, h }, kind })
+const PAGE = { w: 600, h: 800 }
+test('yan sütun yerinde kalır, yalnızca kutunun altındakiler iner', () => {
+  const r = pushDown([box(50, 130, 200, 12), box(320, 100, 200, 60), box(320, 170, 200, 12)], PAGE, { x: 50, y: 100, w: 200, h: 14 }, 50, 250, 111, 30, 15)
+  expect(r.moves).toEqual([{ index: 0, down: 30 }])
+})
+test('tablo hücresi uzayınca satırın çizgileri ve altındaki satır birlikte iner', () => {
+  const r = pushDown([
+    box(200, 100, 60, 14), box(49, 95, 1, 24, 'path'), box(150, 95, 1, 24, 'path'), box(300, 95, 1, 24, 'path'),
+    box(49, 118, 101, 1, 'path'), box(150, 118, 151, 1, 'path'), box(55, 124, 60, 14), box(200, 124, 60, 14)
+  ], PAGE, { x: 55, y: 100, w: 60, h: 14 }, 55, 140, 111, 15, 15)
+  expect(r.moves.map((m) => m.index).sort()).toEqual([4, 5, 6, 7])
+  expect(r.grows.map((g) => g.index)).toEqual([1, 2, 3])
+})

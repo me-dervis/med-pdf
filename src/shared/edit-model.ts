@@ -6,7 +6,7 @@ export interface Char { c: string; s: number }
 export interface Para { chars: Char[]; from: number | null }
 export interface Model { paras: Para[]; styles: RunStyle[] }
 
-const key = (s: RunStyle): string => JSON.stringify([s.source, s.family, s.size, s.color, s.bold, s.italic, s.stretch, s.track])
+const key = (s: RunStyle): string => JSON.stringify([s.source, s.family, s.size, s.color, s.bold, s.italic, s.stretch, s.track, s.rise ?? 0])
 export function styleIndex(m: { styles: RunStyle[] }, s: RunStyle): number {
   const k = key(s)
   const i = m.styles.findIndex((x) => key(x) === k)

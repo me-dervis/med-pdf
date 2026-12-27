@@ -2,12 +2,12 @@
 import type { Color, ContentEdit, Rect, TextLine } from '../shared/types'
 import { FONTS } from './appearance'
 import { bounds, commit, markName, objects, OBJ, withAt, type At } from './content'
+import { objectTexts } from './mend'
 import { PdfDocument, PdfError } from './pdf-document'
 
 const fail = (text: string): never => { throw new PdfError('FAILED', text) }
 interface Piece { obj: number; rect: Rect; text: string }
 
-const textOf = (d: PdfDocument, tp: number, o: number): string => d.readUtf16((b, n) => d.m.FPDFTextObj_GetText(o, tp, b, n))
 const seen = (d: PdfDocument, page: number, o: number): Rect | null => { const b = bounds(d, o); return b && d.toSeen(page, b.l, b.t, b.r, b.b) }
 const matrix = (d: PdfDocument, o: number): number[] => d.withMem(24, (p) => { d.m.FPDFPageObj_GetMatrix(o, p); return Array.from({ length: 6 }, (_, i) => d.view().getFloat32(p + i * 4, true)) })
 const setMatrix = (d: PdfDocument, o: number, v: number[]): boolean => d.withMem(24, (p) => { v.forEach((x, i) => d.view().setFloat32(p + i * 4, x, true)); return d.m.FPDFPageObj_SetMatrix(o, p) })
@@ -18,9 +18,10 @@ const fontName = (d: PdfDocument, f: number): string => d.withMem(256, (p) => { 
 
 /** Tıklanan noktadaki satırın parçaları, soldan sağa. Araları açık olan sütunlar ayrı satır sayılır. */
 function pieces(d: PdfDocument, page: number, tp: number, x: number, y: number): Piece[] {
+  const read = objectTexts(d, tp)
   const all = objects(d, page).filter((o) => d.m.FPDFPageObj_GetType(o) === OBJ.text && !markName(d, o)).flatMap((obj): Piece[] => {
     const rect = seen(d, page, obj)
-    const text = rect ? textOf(d, tp, obj).replace(/[\r\n\0]+/g, '') : ''
+    const text = rect ? read(obj).text.replace(/[\r\n\0]+/g, '') : ''
     return rect && text.trim() && d.m.FPDFTextObj_GetTextRenderMode(obj) !== 3 ? [{ obj, rect, text }] : []
   })
   const near = (r: Rect): number => Math.hypot(Math.max(r.x - x, 0, x - r.x - r.w), Math.max(r.y - y, 0, y - r.y - r.h))
@@ -71,7 +72,8 @@ export function replaceText(d: PdfDocument, e: Extract<ContentEdit, { type: 'rep
     const [, , , alpha] = fill(d, first)
     const name = fontName(d, font)
     // Gömülü yazı tipinde yalnızca belgede geçen harfler olabilir; bu sayfada görülen harflere güvenilir.
-    const had = new Set(objects(d, page).filter((o) => m.FPDFPageObj_GetType(o) === OBJ.text && fontName(d, m.FPDFTextObj_GetFont(o)) === name).flatMap((o) => [...textOf(d, tp, o)]))
+    const read = objectTexts(d, tp)
+    const had = new Set(objects(d, page).filter((o) => m.FPDFPageObj_GetType(o) === OBJ.text && fontName(d, m.FPDFTextObj_GetFont(o)) === name).flatMap((o) => { const t = read(o); return t.fixed ? [...t.text].filter((c) => c !== 'i') : [...t.text] }))
     const spot = Math.max(0, objects(d, page).indexOf(first))
     const remove = (o: number): void => { if (!m.FPDFPage_RemoveObject(page, o)) fail('Yazı değiştirilemedi.'); m.FPDFPageObj_Destroy(o) }
     if (!text.trim()) { row.forEach((p) => remove(p.obj)); commit(d, page); return }

@@ -20,7 +20,7 @@ jobs:
       - run: npm ci
       # Kart kütüphanesi yalnızca makinenin kendi işlemcisi için kurulur; Intel Mac paketi için öteki de eklenir.
       - if: runner.os == 'macOS'
-        run: npm install --no-save --force "@koromix/koffi-darwin-x64@$(node -p "require('koffi/package.json').version")"
+        run: npm install --no-save --force "@koromix/koffi-darwin-x64@$(node -p "JSON.parse(require('fs').readFileSync('node_modules/koffi/package.json','utf8')).version")"
       - run: npm run typecheck
       - run: npx vitest run tests/engine.test.ts tests/files.test.ts
       - run: npx electron-vite build

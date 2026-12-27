@@ -1,6 +1,7 @@
 /** Sayfadaki harflerden paragraf, tablo ve resim çıkarır. Dışa aktarma biçimlerinin ortak girdisidir. */
 import { deflateSync, crc32 } from 'node:zlib'
 import type { PdfDocument } from '../engine/pdf-document'
+import { mended } from '../engine/mend'
 import type { Rect } from '../shared/types'
 
 export interface Style { size: number; bold: boolean; italic: boolean; color: string }
@@ -71,8 +72,9 @@ function words(d: PdfDocument, index: number): Word[] {
     const out: Word[] = []
     let w: Word | null = null
     const count = m.FPDFText_CountChars(tp)
+    const fix = mended(d, tp)
     for (let i = 0; i < count; i++) {
-      const code = m.FPDFText_GetUnicode(tp, i)
+      const code = fix.has(i) ? 0x69 : m.FPDFText_GetUnicode(tp, i)
       if (code <= 32 || code === 0xa0) { if (code !== 2) w = null; else if (w) w.text += '-'; continue }
       if (!m.FPDFText_GetLooseCharBox(tp, i, p)) continue
       const v = d.view()

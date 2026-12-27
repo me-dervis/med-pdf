@@ -17,7 +17,7 @@ import { signatureImage } from './signature-image'
 import { BatchDialog, PromptDialog, ReportDialog, ToolForm, ToolsDialog } from './Tools'
 import { defaults, TOOLS, type Report, type ToolResult, type ToolSpec, type Values } from '../shared/tools'
 import { AutoScroll, PaperFilter, ReflowView, SpeechBar, type Speaking } from './Reading'
-import { SIDE_EFFECT } from '../shared/types'
+import { NO_ROOM, SIDE_EFFECT } from '../shared/types'
 import { FIND, MAX_HITS, type FindOptions } from '../shared/match'
 import { nextTheme, THEME_NAMES, useTheme } from './theme'
 import { UpdateDialog } from './UpdateDialog'
@@ -226,7 +226,9 @@ export function App() {
     await mutate(async (d) => {
       let next: DocState | null
       try { next = await apply(d, e) } catch (err) {
-        if ((err as Error).message !== SIDE_EFFECT || !window.confirm(`${SIDE_EFFECT} Yine de değiştirilsin mi?`)) { if ((err as Error).message === SIDE_EFFECT) return null; throw err }
+        const why = (err as Error).message
+        if (why !== SIDE_EFFECT && why !== NO_ROOM) throw err
+        if (!window.confirm(`${why} Yine de değiştirilsin mi?`)) return null
         next = await apply(d, { ...e, force: true })
       }
       ok = !!next

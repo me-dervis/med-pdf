@@ -43,7 +43,7 @@ export function useEditSession(send: EditSession['send'], scan: (page: number, a
 }
 
 const middle = (r: Rect): [number, number] => [r.x + r.w / 2, r.y + r.h / 2]
-const label = (b: EditBlock): string => b.kind === 'image' ? 'Resim' : `Metin: ${b.lines[0].runs.map((r) => r.text).join('').slice(0, 60)}`
+const label = (b: EditBlock): string => b.kind === 'image' ? 'Resim' : `Metin: ${b.lines[0].runs.map((r) => r.text).join('').replace(/[\ue000-\ue0ff]/g, '').slice(0, 60)}`
 
 /** Bir sayfanın düzenlenebilir kutuları. Kutuya tıklanınca yazı yerinde açılır. */
 export function EditLayer({ doc, index, k, width, height, painted, canvas }: { doc: DocState; index: number; k: number; width: number; height: number; painted: number; canvas: React.RefObject<HTMLCanvasElement | null> }) {
@@ -57,7 +57,8 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
   const layer = useRef<HTMLDivElement>(null)
   useEffect(() => {
     let live = true
-    window.medpdf.editPage(doc.id, index).then((page) => {
+    window.medpdf.editPage(doc.id, index).then(async (page) => {
+      await loadGlyphs(page.glyphs)
       if (!live) return
       setData({ revision: doc.revision, page })
       s.setFamilies(page.families)
@@ -183,7 +184,14 @@ function ScanBar({ busy, onOne, onAll, many, style }: { busy: boolean; onOne(): 
 }
 
 const pen = document.createElement('canvas').getContext('2d')!
-const familyCss = (s: RunStyle): string => { const f = s.family ?? s.near; return f === 'Arimo' ? 'Arial, sans-serif' : `"${f}", Arial, sans-serif` }
+const familyCss = (s: RunStyle): string => { const f = s.family ?? s.near; return (s.drawn ? `"${s.drawn}", ` : '') + (f === 'Arimo' ? 'Arial, sans-serif' : `"${f}", Arial, sans-serif`) }
+const loaded = new Map<string, Promise<unknown>>()
+/** Belgenin kendi çizimleri. Yüklenemezse yazı yine düzenlenir, yalnızca o işaretler ekranda boş kutu görünür. */
+const loadGlyphs = (list: EditPage['glyphs']): Promise<unknown> => Promise.all((list ?? []).map((g) => {
+  let p = loaded.get(g.family)
+  if (!p) { const f = new FontFace(g.family, g.data.slice().buffer as ArrayBuffer); document.fonts.add(f); p = f.load().catch((e: unknown) => console.warn('Belgedeki yazı tipi yüklenemedi', e)); loaded.set(g.family, p) }
+  return p
+}))
 /** Ekrandaki yazı tipi belgedekinden farklı olabilir; harf aralığı satırların belgedeki genişliğine göre ayarlanır. */
 function spacing(b: EditBlock): Map<string, number> {
   const best = new Map<string, { n: number; v: number }>()
@@ -238,7 +246,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
 
   const css = (st: RunStyle): string => {
     const gap = (st.family ? 0 : extra.get(`${st.source} ${st.size}`) ?? st.track) * k
-    return `font-family:${familyCss(st).replace(/"/g, "'")};font-size:${st.size * k}px;color:${hex(st.color)};font-weight:${st.bold ? 700 : 400};font-style:${st.italic ? 'italic' : 'normal'};letter-spacing:${gap.toFixed(3)}px`
+    return `font-family:${familyCss(st).replace(/"/g, "'")};font-size:${st.size * k}px;color:${hex(st.color)};font-weight:${st.bold ? 700 : 400};font-style:${st.italic ? 'italic' : 'normal'};letter-spacing:${gap.toFixed(3)}px${st.rise ? `;vertical-align:${(st.rise * k).toFixed(2)}px;line-height:0` : ''}`
   }
   const lift = (size: number): number => (b.pitch * shaped.current.spread) / 2 + 0.3465 * size
   const drawModel = (): void => {
@@ -259,7 +267,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
         const n = (end ?? b.lines.length) - p.from
         y = top + n * b.pitch
         if (b.align === 'left' || b.align === 'justify') {
-          const rest = n > 1 && l.soft ? Math.min(...b.lines.slice(p.from + 1, p.from + n).map((x) => x.rect.x)) : l.rect.x
+          const rest = n > 1 && l.soft ? Math.min(...b.lines.slice(p.from + 1, p.from + n).map((x) => x.rect.x)) : l.rect.x + (l.hang ?? 0)
           div.style.paddingLeft = `${Math.max(0, rest - b.rect.x) * k}px`
           div.style.textIndent = `${(l.rect.x - rest) * k}px`
         }
@@ -412,7 +420,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
   return (
     <div ref={el} className="edit-text" contentEditable suppressContentEditableWarning role="textbox" aria-multiline aria-label="Yazıyı düzenle" spellCheck={false} data-gramm="false"
       style={{ left: b.rect.x * k, background: back, boxShadow: fresh ? undefined : `0 0 0 3px ${back}`, lineHeight: `${b.pitch * shape.spread * k}px`, textAlign: shape.align,
-        ...(fresh ? { maxWidth: wide, minWidth: 24, whiteSpace: 'pre-wrap' } : single && shape.align === 'left' ? { minWidth: wide, maxWidth: Math.max(wide, (pageWidth - b.rect.x - 8) * k), whiteSpace: 'pre-wrap', width: 'max-content' } : { width: wide, whiteSpace: 'pre-wrap' }) }}
+        ...(fresh ? { maxWidth: wide, minWidth: 24, whiteSpace: 'pre-wrap' } : single && shape.align === 'left' ? { minWidth: wide, maxWidth: Math.max(wide, (b.room ?? pageWidth - b.rect.x - 8) * k), whiteSpace: 'pre-wrap', width: 'max-content' } : { width: wide, whiteSpace: 'pre-wrap' }) }}
       onKeyDown={(e) => {
         const letter = e.key.toLowerCase()
         if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); void commit() }
