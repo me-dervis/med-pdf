@@ -27,3 +27,10 @@ jobs:
       - run: npx electron-builder --config electron-builder.config.cjs --publish always
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      # İmzası bozuk ya da açılmayan Mac paketi yayına çıkmasın.
+      - if: runner.os == 'macOS'
+        run: |
+          for app in dist/mac*/MED-PDF.app; do codesign --verify --deep --strict --verbose=2 "$app"; done
+          "dist/mac-arm64/MED-PDF.app/Contents/MacOS/MED-PDF" --user-data-dir="$RUNNER_TEMP/profil" & pid=$!
+          sleep 20
+          kill -0 $pid && kill $pid

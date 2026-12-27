@@ -22,7 +22,8 @@ module.exports = {
     include: 'build/installer.nsh', installerSidebar: 'build/installerSidebar.bmp', uninstallerSidebar: 'build/installerSidebar.bmp',
     installerHeader: 'build/installerHeader.bmp', createDesktopShortcut: true, shortcutName: 'MED-PDF', deleteAppDataOnUninstall: false
   },
-  mac: { fileAssociations, target: ['dmg', 'zip'].map((target) => ({ target, arch: ['x64', 'arm64'] })), category: 'public.app-category.productivity', artifactName: 'MED-PDF-${version}-${arch}.${ext}' },
+  // Apple sertifikası olmadan yerel (ad-hoc) imza: hiç imzasız paketi macOS "hasar görmüş" diye tümden reddediyor.
+  mac: { identity: '-', hardenedRuntime: false, fileAssociations, target: ['dmg', 'zip'].map((target) => ({ target, arch: ['x64', 'arm64'] })), category: 'public.app-category.productivity', artifactName: 'MED-PDF-${version}-${arch}.${ext}' },
   dmg: { background: 'build/background.png', window: { width: 600, height: 400 }, contents: [{ x: 150, y: 225 }, { x: 450, y: 225, type: 'link', path: '/Applications' }] },
   linux: { fileAssociations, target: ['AppImage', 'deb'], category: 'Office', maintainer: 'MED-PDF', artifactName: 'MED-PDF-${version}-${arch}.${ext}' }
 }
