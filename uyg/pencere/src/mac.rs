@@ -83,6 +83,11 @@ pub fn web_pdf(h: &AppHandle, t: &Hedef, o: WebSecenek) -> Sonuc<Vec<u8>> {
         Err("Sayfa PDF’e çevrilemedi.".into())
     })
 }
+pub fn loading(w: &tauri::WebviewWindow) -> bool {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let _ = w.with_webview(move |v| { let _ = tx.send(unsafe { (*v.inner().cast::<WKWebView>()).isLoading() }); });
+    rx.recv_timeout(Duration::from_secs(5)).unwrap_or(true)
+}
 unsafe fn save(v: &WKWebView, win: &NSWindow, out: &Path, k: Kagit) {
     unsafe {
         let info = NSPrintInfo::init(NSPrintInfo::alloc());

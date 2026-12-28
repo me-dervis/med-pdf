@@ -10,7 +10,7 @@ import { licences } from './lisanslar.mjs'
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const os = { win32: 'win', darwin: 'mac', linux: 'linux' }[process.platform]
 const arch = process.env.MEDPDF_ISLEMCI ?? process.arch
-const name = process.env.MEDPDF_AD ?? 'MED-PDF-RUST'
+const name = process.env.MEDPDF_AD ?? 'MED-PDF'
 const real = name === 'MED-PDF'
 const id = real ? 'org.medpdf.app' : 'org.medpdf.rust'
 const { version } = JSON.parse(readFileSync(join(root, 'uyg/pencere/tauri.conf.json'), 'utf8'))

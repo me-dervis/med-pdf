@@ -13,7 +13,7 @@ node uyg/betik/paket.mjs       # derler ve kurulum dosyasını dist/ içine koya
 node uyg/betik/testler.mjs     # paketteki motorla pencere testleri
 ```
 
-`MEDPDF_AD=MED-PDF` asıl uygulamayı, varsayılan ad ondan ayrı kurulan deneme uygulamasını paketler.
+`MEDPDF_AD=MED-PDF-RUST` asıl uygulamanın yanına ayrı kurulan, kendini güncellemeyen bir deneme uygulaması paketler.
 
 ## Yapı
 
@@ -39,7 +39,7 @@ Kayıt kuralı: imzalı belgeler artımlı kaydedilir (özgün baytlar korunur).
 - Form işaretleri (çarpı, onay, nokta, daire) dosyada damga türündendir. Metin değiştirme, birbirine bağlı bir üst çizgi ile bir ekleme işaretidir. Silgi yalnızca serbest çizimlere işler.
 - Araç çubuğu (`src/renderer/QuickBar.tsx`) sayfanın yanında durur; yeri ve gizli olup olmadığı bilgisayarda hatırlanır.
 - PDF Düzenle: sayfadaki yazılar ve resimler kutulara ayrılır, yerinde değiştirilir. Kutular ve yazma `src/engine/blocks.ts`, yazı tipleri `src/engine/families.ts` ve `subset.ts`, metin modeli `src/shared/edit-model.ts`, ekran `src/renderer/Editing.tsx` ve `EditPanel.tsx`.
-- Taranmış sayfa düzenlenebilir yazıya çevrilir: tanıma ve ölçme `src/worker/scan-edit.ts`, görüntüden silme ve yazma `blocks.ts` içindeki `lift`.
+- Taranmış sayfa düzenlenebilir yazıya çevrilir: tanıma ve ölçme `pas/src`, görüntüden silme ve yazma `blocks.ts` içindeki `lift`.
 - Notlar (vurgu, altı/üstü çizili, çizim, şekil, yapışkan not, metin, damga) standart PDF ek açıklamalarıdır; başka okuyucularda da görünür ve düzenlenir. Kod: `src/engine/annotations.ts`, `src/renderer/Marks.tsx`.
 - PDFium'un kendi yazı tipinde ğ, ş, ı, İ yoktur ve bunları sessizce atlar. Bu yüzden yazılı görünümler (`src/engine/appearance.ts`) Arimo ile çizilir ve kullanılan harfler belgeye gömülür. Yazı tipinin lisansı `src/engine/fonts/OFL.txt`.
 - Form alanları: metin, onay kutusu, seçenek, açılır liste, liste. Belgedeki JavaScript çalıştırılmaz; kendiliğinden hesaplanan alan varsa kullanıcı uyarılır. XFA formları çizilmez, yalnızca içlerindeki veri XML olarak kaydedilebilir.

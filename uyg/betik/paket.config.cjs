@@ -1,6 +1,6 @@
 // Hazır klasörden kurulum paketi. Paketleyici, 0.21 ile aynıdır: kayıt anahtarları, kurulum yeri ve güncelleme dosyaları değişmez.
 const { version } = require('../pencere/tauri.conf.json')
-const name = process.env.MEDPDF_AD ?? 'MED-PDF-RUST'
+const name = process.env.MEDPDF_AD ?? 'MED-PDF'
 const real = name === 'MED-PDF'
 const [owner, repo] = real ? (process.env.GITHUB_REPOSITORY ?? '').split('/') : []
 // Windows kaydı kurulum betiğindedir: hazır kurulum, Acrobat'ın .pdf kaydının üstüne yazıyor.

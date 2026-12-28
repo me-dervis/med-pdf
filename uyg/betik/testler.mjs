@@ -2,7 +2,7 @@
 import { execFileSync } from 'node:child_process'
 import { existsSync, renameSync } from 'node:fs'
 import { join, resolve } from 'node:path'
-const name = process.env.MEDPDF_AD ?? 'MED-PDF-RUST', arch = process.env.MEDPDF_ISLEMCI ?? process.arch
+const name = process.env.MEDPDF_AD ?? 'MED-PDF', arch = process.env.MEDPDF_ISLEMCI ?? process.arch
 const os = { win32: 'win', darwin: 'mac', linux: 'linux' }[process.platform], exe = os === 'win' ? '.exe' : ''
 const out = resolve('dist', `hazir-${os}-${arch}`), app = join(out, `${name}.app/Contents`)
 const bin = os === 'mac' ? join(app, 'MacOS') : out, res = os === 'mac' ? join(app, 'Resources') : os === 'linux' ? join(out, 'kaynak') : out

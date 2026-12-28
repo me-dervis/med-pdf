@@ -1,5 +1,5 @@
 /**
- * MED-PDF-RUST yerel motoru: PDFium'u ve Rust'la yazılmış tarama hattını Node'a bağlar.
+ * MED-PDF yerel motoru: PDFium'u ve Rust'la yazılmış tarama hattını Node'a bağlar.
  *
  * Uygulamanın kodu WebAssembly'nin 32 bitlik adreslerine göre yazılmıştır. JS'in küçük belleği bir ArrayBuffer'dır ("masa");
  * masanın içindeki adresler JS'te 0'dan başlayan sayılardır, PDFium'un verdiği tanıtıcılar ise gerçek 64 bit adreslerdir.

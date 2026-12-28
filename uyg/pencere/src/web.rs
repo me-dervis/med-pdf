@@ -37,6 +37,11 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
         .on_navigation(move |u| if local { u.scheme() == SEMA } else { matches!(u.scheme(), "http" | "https" | "about" | "data" | "blob") }).on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny).on_download(|_, _| false)
         .on_page_load(move |_, p| if p.event() == tauri::webview::PageLoadEvent::Finished { let _ = tx.send(true); });
     if local { b = b.disable_javascript() }
+    // Kapılar Linux'ta klasör başına bir kez tanıtılır, gizli pencerenin ortamı ise her seferinde yenidir. Klasör ayrı olmazsa ikinci yerel sayfa açılmaz.
+    #[cfg(target_os = "linux")]
+    let own = crate::app().ort.gecici.join(format!("medpdf-web-{}", cekirdek::dosya::uuid()));
+    #[cfg(target_os = "linux")]
+    { b = b.data_directory(own.clone()) }
     let w = b.build().map_err(|_| "Sayfa PDF’e çevrilemedi.")?;
     #[cfg(target_os = "linux")]
     crate::linux::watch(&w, failed);
@@ -45,14 +50,21 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
         let (mut end, mut found) = (Instant::now() + Duration::from_secs(45), None);
         loop {
             if found.is_none() && let Some(r) = probe.as_ref().and_then(|p| p.try_recv().ok()) {
-                if let Ok(Yanit::Pdf(b)) = r { return Ok(b) }
+                match r { Ok(Yanit::Pdf(b)) => return Ok(b), Ok(Yanit::Bos(c @ (204 | 205))) => return hata(adres::empty_page(c)), _ => {} }
                 // Ara sunucu gereken ağlarda sayfa yine de açılabilir; kısa süre daha beklenir.
                 if r.is_err() { end = end.min(Instant::now() + Duration::from_secs(10)) }
                 found = Some(r);
             }
+            // Mac, açılamayan sayfayı bildirmez; yükleme durduysa ve sayfa gelmediyse beklenmez.
+            #[cfg(target_os = "macos")]
+            if matches!(found, Some(Err(_))) && !crate::mac::loading(&w) {
+                std::thread::sleep(Duration::from_millis(300));
+                if rx.try_recv() != Ok(true) { return Err(found.and_then(Result::err).unwrap_or_else(|| adres::GENEL.into())) }
+                break
+            }
             match rx.recv_timeout(Duration::from_millis(100)) {
                 Ok(true) => break,
-                Ok(false) => return Err(found.or_else(|| probe.as_ref()?.recv_timeout(Duration::from_secs(10)).ok()).and_then(Result::err).unwrap_or_else(|| adres::GENEL.into())),
+                Ok(false) => return Err(found.or_else(|| probe.as_ref()?.recv_timeout(Duration::from_secs(10)).ok()).map_or_else(|| adres::GENEL.into(), |r| match r { Err(e) => e, Ok(Yanit::Bos(c)) => adres::empty_page(c).into(), _ => adres::GENEL.into() })),
                 Err(_) if Instant::now() < end => {}
                 Err(_) => return Err(found.and_then(Result::err).unwrap_or_else(|| "Sayfa 45 saniyede açılmadı. Biraz sonra yeniden dene.".into()))
             }
@@ -78,5 +90,7 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
     })();
     let _ = w.destroy();
     let _ = std::fs::remove_file(out);
+    #[cfg(target_os = "linux")]
+    let _ = std::fs::remove_dir_all(own);
     r
 }

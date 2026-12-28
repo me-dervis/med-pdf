@@ -63,8 +63,8 @@ jobs:
           "$app/Contents/MacOS/$MEDPDF_AD" & pid=$!; sleep 20; screencapture -x ekran.png || true; kill -0 $pid && kill $pid
       - if: runner.os == 'Linux'
         run: |
-          sudo apt-get install -y imagemagick openbox >/dev/null
-          xvfb-run -a -s '-screen 0 1400x1000x24' bash -c 'openbox & dist/hazir-linux-x64/${MEDPDF_AD,,} & pid=$!; sleep 20; import -window root ekran.png || true; kill -0 $pid && kill $pid'
+          sudo apt-get install -y imagemagick openbox x11-utils dbus >/dev/null
+          bash uyg/betik/linux-ekran.sh dist/hazir-linux-x64/${MEDPDF_AD,,}
           # Kurulan paket de açılmalı.
           sudo apt-get install -y ./dist/*.deb
           xvfb-run -a ${MEDPDF_AD,,} & sleep 15
@@ -83,8 +83,9 @@ jobs:
           node uyg/betik/testler.mjs
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'test-${{ matrix.platform }}', path: "test-results\nekran.png" }
+        with: { name: 'test-${{ matrix.platform }}', path: "test-results\nekran*.png" }
       - uses: actions/upload-artifact@v4
+        if: always() # testi kalan paket de incelenebilsin; yayın yine hepsinin geçmesini bekler
         with: { name: 'paket-${{ matrix.platform }}', path: "dist/MED-PDF*\ndist/latest*.yml", if-no-files-found: error }
   # Dört platformun testleri de geçmeden taslak oluşmaz.
   yayin:
