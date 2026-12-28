@@ -77,9 +77,16 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
         let mut tall = 0.0;
         if !local {
             // Aşağı indikçe yüklenen resimler de gelsin.
-            let _ = w.eval("window.__bitti=0;(async()=>{const e=Date.now()+6000;for(let y=0;y<document.documentElement.scrollHeight&&Date.now()<e;y+=900){scrollTo(0,y);await new Promise(r=>setTimeout(r,90))}scrollTo(0,0);window.__bitti=1})()");
+            let scroll = "window.__bitti=0;(async()=>{const e=Date.now()+6000;for(let y=0;y<document.documentElement.scrollHeight&&Date.now()<e;y+=900){scrollTo(0,y);await new Promise(r=>setTimeout(r,90))}scrollTo(0,0);window.__bitti=1})()";
+            let _ = w.eval(scroll);
             let end = Instant::now() + Duration::from_secs(9);
-            while value(&w, "window.__bitti") != "1" && Instant::now() < end { std::thread::sleep(Duration::from_millis(100)) }
+            loop {
+                let at = value(&w, "window.__bitti");
+                if at == "1" || Instant::now() >= end { break }
+                // Sayfa bu arada yenisiyle değiştiyse (kendini yönlendiren sayfa) baştan inilir.
+                if at != "0" { let _ = w.eval(scroll); }
+                std::thread::sleep(Duration::from_millis(100))
+            }
             std::thread::sleep(Duration::from_millis(500));
             let found = found.or_else(|| probe.as_ref()?.try_recv().ok());
             if let Some(Ok(Yanit::Bos(code))) = found && value(&w, "document.body?document.body.childElementCount+document.body.innerText.trim().length:0") == "0" { return hata(adres::empty_page(code)) }

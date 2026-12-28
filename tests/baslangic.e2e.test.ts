@@ -1,12 +1,13 @@
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { answers, host, button, drawn, file, launch, page, shots } from './harness'
+import { answers, asked, host, button, drawn, file, launch, page, shots } from './harness'
 
 test('başlangıçta seçilen araç önce dosya ister, sonra başlar; yıldızlı araç kendi sayfasında durur', async () => {
   const src = await file('a.pdf', await makePdf({ pages: ['Bir', 'Iki'] }))
   await launch()
   await answers({})
   await page.locator('.tool-card').filter({ hasText: 'Belgeyi böl' }).click()
+  await expect.poll(() => asked.filter((q) => q.kind === 'open').length).toBe(1) // yanıt, soru sorulmadan değişmesin
   expect(await page.locator('.modal').count()).toBe(0) // dosya seçilmezse araç açılmaz
   await answers({ open: src })
   await page.locator('.tool-card').filter({ hasText: 'Belgeyi böl' }).click()

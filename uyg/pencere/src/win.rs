@@ -202,9 +202,16 @@ fn render(dir: &Path, url: &str, local: bool, o: WebSecenek) -> Sonuc<Vec<u8>> {
         let mut tall = 0.0;
         if !local {
             // Aşağı indikçe yüklenen resimler de gelsin.
-            script(&v, "window.__bitti=0;(async()=>{const e=Date.now()+6000;for(let y=0;y<document.documentElement.scrollHeight&&Date.now()<e;y+=900){scrollTo(0,y);await new Promise(r=>setTimeout(r,90))}scrollTo(0,0);window.__bitti=1})()");
+            let scroll = "window.__bitti=0;(async()=>{const e=Date.now()+6000;for(let y=0;y<document.documentElement.scrollHeight&&Date.now()<e;y+=900){scrollTo(0,y);await new Promise(r=>setTimeout(r,90))}scrollTo(0,0);window.__bitti=1})()";
+            script(&v, scroll);
             let end = soon(9);
-            while script(&v, "window.__bitti") != "1" && Instant::now() < end { pump::<()>(&channel().1, Instant::now() + Duration::from_millis(100)); }
+            loop {
+                let at = script(&v, "window.__bitti");
+                if at == "1" || Instant::now() >= end { break }
+                // Sayfa bu arada yenisiyle değiştiyse (giriş isteyen site, kendini yönlendiren sayfa) baştan inilir.
+                if at != "0" { script(&v, scroll); }
+                pump::<()>(&channel().1, Instant::now() + Duration::from_millis(100));
+            }
             pump::<()>(&channel().1, Instant::now() + Duration::from_millis(500));
         }
         while let Ok(n) = nrx.try_recv() { last = n }

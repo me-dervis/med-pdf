@@ -212,8 +212,9 @@ test('araç çubuğu: form işaretleri, açıklama, çok noktalı şekiller, met
   await drag([0.45, 0.47], [0.45, 0.53])
   await settled()
   await page.screenshot({ path: `${shots}/araclar.png` })
-  const green = await page.locator('[data-page="0"] canvas').evaluate((c: HTMLCanvasElement) => [0.3, 0.45, 0.6].map((x) => { const [r, g, b] = c.getContext('2d')!.getImageData(Math.round(c.width * x), Math.round(c.height * 0.5), 1, 1).data; return g > r + 40 && g > b + 20 }))
-  expect(green).toEqual([true, false, true])
+  // Silinen çizgi, sayfa yeniden çizilince ekrandan kalkar.
+  const green = () => page.locator('[data-page="0"] canvas').evaluate((c: HTMLCanvasElement) => [0.3, 0.45, 0.6].map((x) => { const [r, g, b] = c.getContext('2d')!.getImageData(Math.round(c.width * x), Math.round(c.height * 0.5), 1, 1).data; return g > r + 40 && g > b + 20 }))
+  await expect.poll(green).toEqual([true, false, true])
   await page.keyboard.press('Escape')
   await expect.poll(() => notes().count()).toBe(15)
 
