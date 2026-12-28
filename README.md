@@ -1,25 +1,28 @@
 # MED-PDF
 
-Windows, macOS ve Linux için, çökmeye dayanıklı PDF uygulaması. Electron, TypeScript ve PDFium (WebAssembly) kullanır.
+Windows, macOS ve Linux için, çökmeye dayanıklı PDF uygulaması. Arkası Rust, penceresi Tauri 2 (işletim sisteminin kendi web görünümü), arayüzü React; PDF motoru PDFium, yazı tanıma Tesseract.
 
 ## Geliştirme
 
+Rust 1.101 ve Node 24 gerekir. Windows ve Linux'ta C/C++ derleyicisi olarak Zig 0.17.1 kullanılır (`uyg/betik/zig-baglayici.mjs`). Adımların tamamı `.github/workflows/surum.yml` içindedir.
+
 ```
-npm install
-npm run dev        # uygulamayı açar
-npm run build      # uçtan uca testlerden önce gerekir
-npm test           # motor ve uygulama testleri
-npm run dist       # bu işletim sistemi için kurulum dosyası (dist/)
+npm ci
+yerel/kur.sh win32-x64         # PDFium, Leptonica ve Tesseract (platform adıyla)
+node uyg/betik/paket.mjs       # derler ve kurulum dosyasını dist/ içine koyar
+node uyg/betik/testler.mjs     # paketteki motorla pencere testleri
 ```
 
-Kurulum görselleri ve simge: `npx electron scripts/make-assets.cjs`
+`MEDPDF_AD=MED-PDF` asıl uygulamayı, varsayılan ad ondan ayrı kurulan deneme uygulamasını paketler.
 
 ## Yapı
 
-- `src/engine`: PDFium. Her belge kendi sürecinde çalışır; süreç çökerse son durumdan yeniden kurulur.
-- `src/signer`: e-imza. Her işlem için ayrı süreç açılır ve kapanır; kart sürücüsü çökerse uygulama etkilenmez. PIN ve parolalar saklanmaz.
-- `src/main`: dosyalar, kayıt, kurtarma, yazdırma, güncelleme.
-- `src/renderer`: arayüz. Dosyalara doğrudan erişemez, `src/preload` köprüsünü kullanır.
+- `uyg/motor`: PDFium. Her belge kendi sürecinde çalışır; süreç çökerse son durumdan yeniden kurulur. E-imza da ayrı süreçte yapılır; PIN ve parolalar saklanmaz.
+- `uyg/cekirdek`: araçlar, dosyalar, kayıt, kurtarma, güncelleme.
+- `uyg/pencere`: Tauri penceresi, yazdırma, sistem menüsü.
+- `pas`: tarama ve yazı tanıma hattı.
+- `src/renderer`, `src/shared`: arayüz. Dosyalara doğrudan erişemez.
+- `src/engine`, `src/worker`, `src/main`, `src/signer`: 0.21.6 ve öncesinin TypeScript kodu. Uygulamaya girmez, testler sonuçları onunla karşılaştırır. Aşağıdaki bölümlerde bu yollarla anılan kuralların Rust karşılığı `uyg` altındadır.
 
 Kayıt kuralı: imzalı belgeler artımlı kaydedilir (özgün baytlar korunur). Diğerleri tam kaydedilir, böylece silinen içerik dosyada kalmaz.
 
@@ -29,8 +32,6 @@ Kayıt kuralı: imzalı belgeler artımlı kaydedilir (özgün baytlar korunur).
 - Sayfa düzenleri (tek, iki, kapaklı iki sayfa) ve tam ekran aynı görüntüleyicidedir: `src/renderer/Viewer.tsx`.
 - Tercihler, son dosyalar ve son oturum kullanıcı klasöründeki `tercihler.json` dosyasındadır (`src/main/settings.ts`). Tema ve araç çubuğunun yeri arayüzün kendi deposundadır.
 - Son dosyalar kapatılınca liste diskten de silinir. Notlardaki ad varsayılan olarak boştur ve belgeye yazılmaz.
-
-Paketlenmiş kopyayı denemek için: `MEDPDF_APP=dist/win-unpacked/resources/app.asar npm test`
 
 ## Notlar ve formlar
 
@@ -66,14 +67,14 @@ Paketlenmiş kopyayı denemek için: `MEDPDF_APP=dist/win-unpacked/resources/app
 
 ## Sürüm yayımlama
 
-1. `package.json` içindeki `version` değerini artır ve gönder.
-2. Aynı numarayla etiket gönder: `git tag v0.10.0`, ardından `git push origin v0.10.0`.
-3. GitHub Actions üç platformu derleyip taslak sürüm oluşturur. Notları yazıp yayımla.
+1. Sürümü `uyg/pencere/tauri.conf.json`, `uyg/*/Cargo.toml` ve `package.json` içinde artır ve gönder.
+2. Aynı numarayla etiket gönder: `git tag v0.21.7`, ardından `git push origin v0.21.7`.
+3. GitHub Actions dört platformu derler ve sınar. Hepsi geçerse taslak sürüm oluşur; notları yazıp yayımla. `deneme/` ile başlayan dallar aynı işi yayımlamadan yapar.
 
-Kurulu uygulamalar açılışta ve 6 saatte bir denetler, yeni sürümü indirir ve kurmayı önerir. Depo herkese açık olmalıdır. Güncelleme kaynağı derleme sırasında `GITHUB_REPOSITORY=sahip/depo` değişkeninden alınır; bu değişken olmadan derlenen kopya kendini güncelleyemez.
+Kurulu uygulamalar açılışta ve 6 saatte bir denetler, yeni sürümü indirir. **Şimdi güncelle** denince kurulum menüsü çıkmadan yenilenir ve yeniden açılır (Windows: `build/guncelleme.nsh`, Mac ve Linux: `uyg/cekirdek/src/guncelle.rs`). Güncelleme kaynağı derleme sırasında `GITHUB_REPOSITORY=sahip/depo` değişkeninden alınır.
 
-İmzalama: macOS'ta kendiliğinden kurulum için Apple Developer sertifikası şarttır. Sertifikasız sürüm yeni kurulum dosyasını indirir, SHA-512 özetini denetler ve açar; simgeyi Uygulamalar klasörüne kullanıcı sürükler. Windows'ta sertifika yoksa SmartScreen ilk kurulumda uyarı gösterir.
+Paketlerde yayımcı imzası yoktur. Windows'ta SmartScreen, Mac'te Gatekeeper ilk kurulumda uyarı gösterir. İnen güncellemenin SHA-512 özeti denetlenir.
 
 ## Lisans
 
-[MIT](LICENSE). Arimo yazı tipi SIL Open Font License ile gelir: `src/engine/fonts/OFL.txt`. Paketlerin kendi lisansları geçerlidir.
+[MIT](LICENSE). Arimo yazı tipi SIL Open Font License ile gelir: `src/engine/fonts/OFL.txt`. Öteki parçaların lisansları pakette `lisans/` klasöründedir.

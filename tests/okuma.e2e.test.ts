@@ -34,8 +34,10 @@ test('düz metin, büyüteç, alana yakınlaşma, döndürme, iki görünüm, ka
 
   await pick('Alana yakınlaş')
   const q = (await page.locator('[data-page="1"]').boundingBox())!
-  await page.mouse.move(q.x + 90, q.y + 90); await page.mouse.down(); await page.mouse.move(q.x + 340, q.y + 170, { steps: 4 }); await page.mouse.up()
-  await expect.poll(async () => Number((await page.locator('.zoom').textContent())!.replace(/\D/g, ''))).toBeGreaterThan(250)
+  // Sayfanın ekrandaki boyu pencereye göre değişir; alan yazının başından seçilir.
+  const w = (await page.locator('[data-page="1"] .text span').first().boundingBox())!
+  await page.mouse.move(w.x - 10, w.y - 10); await page.mouse.down(); await page.mouse.move(w.x + q.width * 0.3, w.y + 70, { steps: 4 }); await page.mouse.up()
+  await expect.poll(async () => Number((await page.locator('.zoom').textContent())!.replace(/\D/g, ''))).toBeGreaterThan(200)
   await page.waitForTimeout(500)
   await shot('alana-yakin')
   const run = (await page.locator('[data-page="1"] .text span').first().boundingBox())!

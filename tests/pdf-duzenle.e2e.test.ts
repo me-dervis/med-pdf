@@ -82,7 +82,7 @@ test('PDF Düzenle: yazıyı yerinde değiştirir, biçimler, geri alır, metin 
   // Hepsi tek tek geri alınır.
   for (let i = 0; i < 4; i++) { await button('Geri al').first().click(); await ready(); await page.waitForTimeout(150) }
   await save()
-  expect((await texts(f)).join(' ')).not.toContain('sonradan')
+  await expect.poll(async () => (await texts(f)).join(' ')).not.toContain('sonradan') // önceki kaydın bildirimi hâlâ ekranda olabilir
   await page.evaluate(() => { document.documentElement.dataset.theme = 'light' })
   await page.waitForTimeout(400)
   await page.locator('.edit-box.text').first().click()
@@ -170,7 +170,7 @@ test('tablo hücresi tek başına düzenlenir, geri alınır; öteki hücreler d
   await ready()
   await page.waitForTimeout(150)
   await save()
-  expect((await texts(f)).sort()).toEqual(before)
+  await expect.poll(async () => (await texts(f)).sort()).toEqual(before)
 }, 60_000)
 
 test('araçlar listesi yanda durur, aranır ve aracı açar', async () => {

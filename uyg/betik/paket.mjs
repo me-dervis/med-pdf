@@ -74,4 +74,4 @@ if (os === 'mac') {
 if (os === 'linux') mkdirSync(join(out, 'resources'), { recursive: true })
 if (os === 'linux') for (const f of [main, 'medpdf-motor']) chmodSync(join(bin, f), 0o755)
 if (process.argv.includes('--dizme-yalniz')) process.exit()
-node('electron-builder/cli.js', '--config', 'uyg/betik/paket.config.cjs', `--${os}`, `--${arch}`, '--prepackaged', os === 'mac' ? join(out, `${name}.app`) : out, '--publish', repo && process.env.GITHUB_REF_TYPE === 'tag' ? 'always' : 'never')
+node('electron-builder/cli.js', '--config', 'uyg/betik/paket.config.cjs', `--${os}`, `--${arch}`, '--prepackaged', os === 'mac' ? join(out, `${name}.app`) : out, '--publish', 'never')

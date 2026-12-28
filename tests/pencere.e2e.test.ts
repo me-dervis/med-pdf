@@ -30,8 +30,11 @@ test('sürüklenen dosyalar yoluyla açılır; kısayollar ve pencere düğmeler
   await page.keyboard.press('Control+k')
   await page.locator('dialog[open]').waitFor()
   await answers({ box: 2 })
-  const b = (await page.locator('.caption button').last().boundingBox())!
-  await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+  if (process.platform === 'darwin') await host('close') // Mac'te düğmeler işletim sisteminindir
+  else {
+    const b = (await page.locator('.caption button').last().boundingBox())!
+    await page.mouse.click(b.x + b.width / 2, b.y + b.height / 2)
+  }
   await expect.poll(() => asked.filter((q) => q.kind === 'box').length).toBe(1)
   expect(await page.locator('dialog[open]').count()).toBe(1)
   expect((await host<unknown[]>('docs')).length).toBe(1)

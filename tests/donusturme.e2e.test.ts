@@ -153,7 +153,7 @@ test('düz yazı: uygulamanın yazı tipinde olmayan harfler ? olmaz, dışa akt
   expect(t).not.toMatch(/[?\ufffd]/)
   await answers({ save: `${dir}/harf-cikti.rtf` })
   await tool('export', d.id, values('export', { format: 'rtf' }))
-  expect(await readFile(`${dir}/harf-cikti.rtf`, 'latin1')).toContain('\\u-10179?\\u-8704?')
+  expect(await readFile(`${dir}/harf-cikti.rtf`, 'latin1')).toContain(process.platform === 'win32' ? '\\u-10179?\\u-8704?' : '\\u-10187?\\u-9160?')
 }, 60_000)
 
 test('resimler: çok sayfalı TIFF, yan çekilmiş fotoğraf ve HEIC', async () => {

@@ -29,6 +29,7 @@ test('notlar: vurgu, çizim, yapışkan not, metin, damga; düzenle, taşı, sil
   await button('Ekle', true).click()
   await page.getByLabel('Not yazısı').waitFor({ state: 'detached' })
   await button('Metin yaz').click()
+  await page.keyboard.press('Escape') // açılan liste dar pencerede tıklanacak yeri örter
   await page.mouse.click(...await at(0.2, 0.3))
   await page.getByLabel('Metin', { exact: true }).fill('Ağrı İŞ ğüşıöç ĞÜŞİÖÇ ₺')
   await button('Serbest çizim', true).click()
@@ -135,9 +136,9 @@ test('araç çubuğu: şekiller, el aracı, taşıma, gizleme', async () => {
   await page.mouse.move(700, 600); await page.mouse.down(); await page.mouse.move(700, 400, { steps: 4 }); await page.mouse.up()
   await expect.poll(async () => await top() - before).toBe(200)
 
-  const from = (await bar.boundingBox())!
-  await page.mouse.move(from.x + 20, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 820, from.y + 128, { steps: 4 }); await page.mouse.up()
-  await expect.poll(async () => { const to = (await bar.boundingBox())!; return [Math.round(to.x - from.x), Math.round(to.y - from.y)] }).toEqual([800, 120])
+  const from = (await bar.boundingBox())!, far = Math.min(800, Math.floor(await page.evaluate(() => innerWidth) - from.x - from.width - 60))
+  await page.mouse.move(from.x + 20, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 20 + far, from.y + 128, { steps: 4 }); await page.mouse.up()
+  await expect.poll(async () => { const to = (await bar.boundingBox())!; return [Math.round(to.x - from.x), Math.round(to.y - from.y)] }).toEqual([far, 120])
   const to = (await bar.boundingBox())!
   await button('Diğer', true).click()
   const fly = (await page.locator('.flyout').boundingBox())!
