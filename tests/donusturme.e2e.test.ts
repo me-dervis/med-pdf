@@ -72,12 +72,13 @@ test('web sayfası: sunucunun sayfası basılır, tarayıcının hata sayfası b
   expect(said).toMatch(/Giriş gerek/)
   for (const p of ['/pdf', '/ek', `http://ad:parola@127.0.0.1:${port(s)}/pdf`]) { const d = await go(p); expect(d.info.pages).toHaveLength(2); expect(await text(d.id, 1)).toMatch(/Iki/) }
   expect(seen.filter((u) => u === '/pdf')).toEqual([])
-  for (const [p, why] of [['/dongu', /yönlendiriyor/], ['/bos', /böyle bir sayfa yok \(404\)/], ['/204', /boş yanıt/], ['/zip', /indirilen bir dosya/], [`https://127.0.0.1:${port(t)}/`, /sertifikası geçersiz/], ['http://yok.invalid/', /adres bulunamadı/]] as const) await expect(go(p), p).rejects.toThrow(why)
+  // Kalanlar birbirinden bağımsızdır; biri kalsa da ötekilerin sonucu görülür.
+  for (const [p, why] of [['/dongu', /yönlendiriyor/], ['/bos', /böyle bir sayfa yok \(404\)/], ['/204', /boş yanıt/], ['/zip', /indirilen bir dosya/], [`https://127.0.0.1:${port(t)}/`, /sertifikası geçersiz/], ['http://yok.invalid/', /adres bulunamadı/]] as const) await expect.soft(go(p), p).rejects.toThrow(why)
   // Tek uzun sayfanın boyu içeriği kadardır.
   const short = await go('/kisa', { whole: true }), mid = await go('/orta', { whole: true })
-  expect(short.info.pages.map((x) => x.height < 200)).toEqual([true])
-  expect(mid.info.pages).toHaveLength(1)
-  expect(await text(mid.id)).toMatch(/son satır/)
+  expect.soft(short.info.pages.map((x) => x.height < 200)).toEqual([true])
+  expect.soft(mid.info.pages).toHaveLength(1)
+  expect.soft(await text(mid.id)).toMatch(/son satır/)
   s.close(); t.close()
 }, 60_000)
 

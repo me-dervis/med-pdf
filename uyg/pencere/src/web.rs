@@ -16,6 +16,8 @@ pub fn file(u: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
     let path = Path::new(&p);
     match path.is_absolute().then(|| std::fs::read(path).ok()).flatten() { Some(d) => b.header("content-type", kind).body(d), None => b.status(404).body(vec![]) }.unwrap()
 }
+/// Sayfanın içeriği kadar boyu. Linux'ta gizli pencere küçülmeyebilir; o zaman en alttaki öğeye bakılır.
+const BOY: &str = "(()=>{const d=document.documentElement,s=d.scrollHeight;if(s>innerHeight)return s;let m=d.getBoundingClientRect().bottom+scrollY;for(const e of document.body?document.body.querySelectorAll('*'):[]){const b=e.getBoundingClientRect();if(b.height)m=Math.max(m,b.bottom+scrollY)}return Math.ceil(Math.min(s,m))})()";
 fn value(w: &WebviewWindow, js: &str) -> String {
     let (tx, rx) = channel();
     let _ = w.eval_with_callback(js, move |s| { let _ = tx.send(s); });
@@ -82,7 +84,7 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
             let found = found.or_else(|| probe.as_ref()?.try_recv().ok());
             if let Some(Ok(Yanit::Bos(code))) = found && value(&w, "document.body?document.body.childElementCount+document.body.innerText.trim().length:0") == "0" { return hata(adres::empty_page(code)) }
             // Alçak pencerede ölçülür; kısa sayfanın altında boşluk kalmaz.
-            if o.whole { let _ = w.set_size(tauri::LogicalSize::new(1100.0, 100.0)); std::thread::sleep(Duration::from_millis(300)); tall = value(&w, "document.documentElement.scrollHeight").parse().unwrap_or(0.0) }
+            if o.whole { let _ = w.set_size(tauri::LogicalSize::new(1100.0, 100.0)); std::thread::sleep(Duration::from_millis(300)); tall = value(&w, BOY).parse().unwrap_or(0.0) }
         }
         let (pw, ph) = if tall > 0.0 { (11.46, f64::min(200.0, tall / 96.0 + 1.0)) } else { (8.27, 11.69) };
         write(&w, &out, Kagit { w: pw * 72.0, h: ph * 72.0, landscape: o.landscape, background: o.background })?;
