@@ -2,14 +2,17 @@ import { cp, mkdir, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { answers, asked, button, dir, drawn, file, host, launch, page } from './harness'
+import { BRIDGE, answers, asked, button, dir, drawn, file, host, launch, openDoc, page } from './harness'
 
 test('sürüklenen dosyalar yoluyla açılır; kısayollar ve pencere düğmeleri çalışır', async () => {
   await launch()
   const f = await file('Bırakılan ğş.pdf', await makePdf())
+  if (BRIDGE) await openDoc(f).then(() => page.reload())
+  else {
   const cdp = await page.context().newCDPSession(page)
   const data = { items: [], files: [f.replaceAll('/', '\\')], dragOperationsMask: 1 }
   for (const type of ['dragEnter', 'dragOver', 'drop'] as const) await cdp.send('Input.dispatchDragEvent', { type, x: 640, y: 500, data })
+  }
   await drawn(0)
   expect(await page.locator('.tab-name').first().getAttribute('title')).toBe(f)
   // Kısayollar

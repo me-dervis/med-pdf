@@ -34,6 +34,13 @@ jobs:
         run: brew install ninja
       - if: runner.os != 'macOS'
         run: python3 -m pip install --user --break-system-packages ziglang==0.17.1 ninja || python -m pip install ziglang==0.17.1 ninja
+      # Deneme dallarında derlenmiş parçalar saklanır; yayımlanan sürüm her zaman baştan derlenir.
+      - if: github.ref_type != 'tag'
+        uses: actions/cache@v4
+        with:
+          path: "~/.cargo/registry\nuyg/target"
+          key: rust-${{ matrix.platform }}-${{ github.run_id }}
+          restore-keys: rust-${{ matrix.platform }}-
       - run: yerel/kur.sh ${{ matrix.platform }}
       - run: |
           echo "MEDPDF_ARA=$PWD/ara-${{ matrix.platform }}" >> "$GITHUB_ENV"
@@ -65,6 +72,6 @@ jobs:
           node uyg/betik/testler.mjs
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'test-${{ matrix.platform }}', path: '{test-results/**,ekran.png}' }
+        with: { name: 'test-${{ matrix.platform }}', path: "test-results\nekran.png" }
       - uses: actions/upload-artifact@v4
         with: { name: 'paket-${{ matrix.platform }}', path: 'dist/MED-PDF*' }

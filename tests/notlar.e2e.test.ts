@@ -133,12 +133,12 @@ test('araç çubuğu: şekiller, el aracı, taşıma, gizleme', async () => {
   const top = () => page.locator('.viewer').evaluate((e) => e.scrollTop)
   const before = await top()
   await page.mouse.move(700, 600); await page.mouse.down(); await page.mouse.move(700, 400, { steps: 4 }); await page.mouse.up()
-  expect(await top() - before).toBe(200)
+  await expect.poll(async () => await top() - before).toBe(200)
 
   const from = (await bar.boundingBox())!
   await page.mouse.move(from.x + 20, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 820, from.y + 128, { steps: 4 }); await page.mouse.up()
+  await expect.poll(async () => { const to = (await bar.boundingBox())!; return [Math.round(to.x - from.x), Math.round(to.y - from.y)] }).toEqual([800, 120])
   const to = (await bar.boundingBox())!
-  expect([Math.round(to.x - from.x), Math.round(to.y - from.y)]).toEqual([800, 120])
   await button('Diğer', true).click()
   const fly = (await page.locator('.flyout').boundingBox())!
   expect(fly.x + fly.width).toBeLessThan(to.x)

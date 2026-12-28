@@ -1,5 +1,6 @@
 /** Sayfanın üstüne açılan çizim alanları: sürüklenen şekiller, tıklanarak çizilen çok noktalı şekiller ve silgi. */
 import { useEffect, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { around, shapePath, type Drawn, type Point } from '../shared/shapes'
 import type { Color, NewNote } from '../shared/types'
 
@@ -51,7 +52,7 @@ export function ShapeSurface({ k, shape: tool, color, pen, painted, onDone }: Pr
   return (
     <svg className="surface ink" aria-label="Çizim alanı"
       onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); const p = point(e); setDrag([p, p]) }}
-      onPointerMove={(e) => { if (drag) setDrag([drag[0], point(e, drag[0])]) }}
+      onPointerMove={(e) => { if (drag) flushSync(() => setDrag([drag[0], point(e, drag[0])])) }}
       onPointerCancel={() => setDrag(null)} onPointerUp={finish}>
       {sent.map((s, i) => <Shape key={i} item={s} k={k} />)}
       {drag && <Shape item={{ shape, points: drag, color, pen }} k={k} />}
@@ -107,7 +108,7 @@ export function PolySurface({ k, shape, color, pen, painted, onDone }: Props & {
   const live = box && !near(box[0], box[1]) ? (([[a, b], [c, d]]) => [[a, b], [c, b], [c, d], [a, d]] as Point[])(box) : at && points.length ? [...points, at] : points
   return (
     <svg className="surface ink" aria-label="Çizim alanı" onPointerDown={press} onPointerUp={release} onPointerCancel={() => setBox(null)}
-      onPointerMove={(e) => { const p = pointAt(e, k); if (box) setBox([box[0], p]); else if (points.length) setAt(p) }}>
+      onPointerMove={(e) => { const p = pointAt(e, k); if (box) flushSync(() => setBox([box[0], p])); else if (points.length) setAt(p) }}>
       {sent.map((s, i) => <Shape key={i} item={s} k={k} />)}
       {live.length > 1 && <Shape item={{ shape: live.length > 2 ? shape : 'line', points: live, color, pen }} k={k} />}
       {!box && points.map(([x, y], i) => <circle key={i} cx={x * k} cy={y * k} r={i ? 2.5 : 5} stroke={css(color)} strokeWidth={1.5} />)}
@@ -132,7 +133,7 @@ export function EraserSurface({ k, painted, onErase }: { k: number; painted: num
   return (
     <svg className="surface ink eraser" aria-label="Silgi alanı"
       onPointerDown={(e) => { if (e.button) return; e.currentTarget.setPointerCapture(e.pointerId); setPath([pointAt(e, k)]) }}
-      onPointerMove={(e) => { if (path) { const p = pointAt(e, k); if (Math.hypot(p[0] - path.at(-1)![0], p[1] - path.at(-1)![1]) > 1) setPath([...path, p]) } }}
+      onPointerMove={(e) => { if (path) { const p = pointAt(e, k); if (Math.hypot(p[0] - path.at(-1)![0], p[1] - path.at(-1)![1]) > 1) flushSync(() => setPath([...path, p])) } }}
       onPointerCancel={() => setPath(null)}
       onPointerUp={() => { if (path) setWaiting((w) => [...w, path]); setPath(null) }}>
       {[...shown, ...waiting, ...(path ? [path] : [])].map((p, i) => <path key={i} d={`M ${p.map((q) => q.join(' ')).join(' L ')} l 0.01 0`} transform={`scale(${k})`} strokeWidth={size / k} />)}

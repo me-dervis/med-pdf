@@ -33,6 +33,7 @@ if [ "${P%-*}" = darwin ]; then
   [ "$(uname -m)" = "$A" ] || CM+=(-DCMAKE_SYSTEM_NAME=Darwin -DCMAKE_SYSTEM_PROCESSOR=$A)
 else
   Z=${ZIG:-$(python3 -c "import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),'zig'))")}
+  [ "${OS:-}" != Windows_NT ] || Z=$(cygpath -m "$Z")
   CC="$Z cc -target $T"; CXX="$Z c++ -target $T"
   case $P in win32*) S=Windows;; *) S=Linux;; esac
   X=sh; E=; [ "${OS:-}" = Windows_NT ] && { X=bat; E='%*'; } || E='"$@"'
@@ -50,8 +51,9 @@ set(CMAKE_TRY_COMPILE_TARGET_TYPE STATIC_LIBRARY)
 C
   CM=(-DCMAKE_TOOLCHAIN_FILE="$ARA/zig.cmake")
 fi
+[ -n "${NINJA:-}" ] || command -v ninja >/dev/null || { NINJA=$(python3 -c "import ninja,os;print(os.path.join(ninja.BIN_DIR,'ninja'+('.exe' if os.name=='nt' else '')))"); [ "${OS:-}" != Windows_NT ] || NINJA=$(cygpath -m "$NINJA"); }
 G=(-G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DBUILD_SHARED_LIBS=OFF); [ -n "${NINJA:-}" ] && G+=(-DCMAKE_MAKE_PROGRAM="$NINJA")
-OFF=(); for k in ZLIB PNG GIF JPEG TIFF WebP OpenJPEG; do OFF+=(-DCMAKE_DISABLE_FIND_PACKAGE_$k=ON); done
+OFF=(); for k in ZLIB PNG GIF JPEG TIFF PkgConfig; do OFF+=(-DCMAKE_DISABLE_FIND_PACKAGE_$k=ON); done; OFF+=(-DOPENJPEG_SUPPORT=OFF)
 cmake -S "$ARA/leptonica" -B "$ARA/lept-b" "${G[@]}" "${CM[@]}" "${OFF[@]}" -DSW_BUILD=OFF -DBUILD_PROG=OFF -DHAVE_FMEMOPEN=0 -DHAVE_FSTATAT=0 -DCMAKE_INSTALL_PREFIX="$ARA/kur" >"$ARA/lept.log"
 cmake --build "$ARA/lept-b" --target install >>"$ARA/lept.log"
 cmake -S "$ARA/tesseract" -B "$ARA/tess-b" "${G[@]}" "${CM[@]}" -DLeptonica_DIR="$ARA/kur/lib/cmake/leptonica" -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DDISABLED_LEGACY_ENGINE=ON -DDISABLE_ARCHIVE=ON -DDISABLE_CURL=ON -DDISABLE_TIFF=ON -DGRAPHICS_DISABLED=ON -DOPENMP_BUILD=OFF -DFAST_FLOAT=ON -DENABLE_NATIVE=OFF -DENABLE_LTO=OFF >"$ARA/tess.log"

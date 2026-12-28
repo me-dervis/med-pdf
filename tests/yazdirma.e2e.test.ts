@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { dir, drawn, file, host, launch, page, pages, shots } from './harness'
+import { BRIDGE, dir, drawn, file, host, launch, page, pages, shots } from './harness'
 
 test('bozuk dosya anlaşılır hata verir; yazdırma sayfa boyutlarını korur', async () => {
   const mixed = await PDFDocument.load(await makePdf({ pages: ['A', 'B'] }))
@@ -13,6 +13,7 @@ test('bozuk dosya anlaşılır hata verir; yazdırma sayfa boyutlarını korur',
   await page.getByText(/bozuk\.pdf açılamadı/).waitFor()
   await drawn(0)
   await host('preparePrint', null)
+  if (BRIDGE) return // hazır sayfalar uygulamanın kendi penceresindedir; hepsi yüklenmeden preparePrint dönmez
   const hidden = pages().find((p) => p.url().includes('medpdf-print'))!
   const b64 = ((await (await hidden.context().newCDPSession(hidden)).send('Page.printToPDF', { preferCSSPageSize: true, printBackground: true })) as { data: string }).data
   const out = await PDFDocument.load(Buffer.from(b64, 'base64'))

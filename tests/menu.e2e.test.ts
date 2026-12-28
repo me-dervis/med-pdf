@@ -151,7 +151,8 @@ test('güncelleme penceresi, kendiliğinden güncelleme kapalıyken bunu söyler
 test('Mac güncellemesi: kurulum dosyası inince ne yapılacağı adım adım yazar', async () => {
   await launch()
   await button('Güncelleme').waitFor()
-  await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu', manual: true })
+  // Uygulamanın açılıştaki kendi bildirimi araya girebilir.
+  await expect.poll(async () => { await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu', manual: true }); return button('9.9.9 hazır').count() }).toBe(1)
   await button('9.9.9 hazır').click()
   await page.getByText('MED-PDF simgesini Uygulamalar klasörüne sürükle.').waitFor()
   await button('Kapat ve kur').waitFor()

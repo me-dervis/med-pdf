@@ -3,7 +3,7 @@ import { chmodSync, mkdirSync, writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
 import { join, resolve } from 'node:path'
 const t = process.env.CARGO_BUILD_TARGET, win = t.includes('windows')
-const zig = process.env.ZIG ?? execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))']).toString().trim()
+const zig = process.env.ZIG ?? execFileSync(process.platform === 'win32' ? 'python' : 'python3', ['-c', 'import ziglang,os;print(os.path.join(os.path.dirname(ziglang.__file__),"zig"))']).toString().trim().replaceAll('\\', '/')
 const goal = win ? 'x86_64-windows-gnu' : 'x86_64-linux-gnu.2.31'
 const dir = resolve('ara-zig'); mkdirSync(dir, { recursive: true })
 const make = (name, tool) => {

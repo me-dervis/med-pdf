@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import { draw, onScreen } from './draw'
 import type { Bitmap, DocState, Layout, PageLink, Rect, SearchHit, TextRun, Zoom } from '../shared/types'
 import { applyProof, type Proof } from '../shared/proof'
@@ -397,7 +398,7 @@ function Placement({ exact, point: tap, k, width, height, onPlace }: { exact: bo
     <div className="placement" role="button" tabIndex={0} aria-label={tap ? 'Sayfada bir yere tıkla' : exact ? 'Alanı sürükleyerek çiz' : 'İmzayı bu sayfanın sağ altına yerleştir'}
       aria-description="Klavyeyle: Enter ya da oklarla başla, oklarla taşı, Shift ve oklarla boyutlandır, Enter ile onayla." onKeyDown={onKey}
       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); const p = point(e); setKeyed(null); setFrom(p); setTo(p) }}
-      onPointerMove={(e) => { if (from) setTo(point(e)) }}
+      onPointerMove={(e) => { if (from) flushSync(() => setTo(point(e))) }}
       onPointerCancel={() => setFrom(null)}
       onPointerUp={() => {
         if (!box) return

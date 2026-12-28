@@ -62,9 +62,6 @@ export async function launch(...files: string[]): Promise<void> {
       new EventSource('/olay').onmessage = (e) => { const [k, v] = JSON.parse(e.data); k === 'deneme:blur' ? document.activeElement?.blur() : window.__medpdfOlay(k, v) }
     }`)
     page = context.pages()[0] ?? await context.newPage()
-    // Playwright'ın WebKit'i bırakma olayını, son kaydırma daha ekrana işlenmeden gönderir; elle bu kadar hızlı bırakılmaz.
-    const up = page.mouse.up.bind(page.mouse)
-    page.mouse.up = async (o) => { await page.waitForTimeout(30); await up(o) }
     await page.goto(root)
   } else {
     // Boş noktayı WebView2 seçer ve bu dosyaya yazar; önceden seçilen nokta aynı anda koşan başka bir teste gidebilir.
@@ -81,6 +78,27 @@ export async function launch(...files: string[]): Promise<void> {
   await page.locator('.app').waitFor()
   // Testler sayfa listesiyle çalışır; yan panel varsayılan olarak araçlarla açılır.
   await page.evaluate(() => { localStorage.setItem('medpdf-yan-panel', 'pages'); [...document.querySelectorAll<HTMLElement>('.sidebar [role=tab]')].find((t) => t.textContent === 'Sayfalar')?.click() })
+}
+/** Uygulamayı kendi web görünümüyle açar (test tarayıcısı yok) ve onun içinde betik çalıştıran işlevi verir. */
+export async function launchOwn(...files: string[]): Promise<(js: string) => Promise<unknown>> {
+  const told = join(dir, 'kopru.txt'), errors: string[] = []
+  proc = spawn(EXE, files, { env: { ...process.env, MEDPDF_TEST_DIR: join(dir, 'user'), MEDPDF_TEST_KOPRU: told, MEDPDF_TEST_PORT: '0' }, stdio: ['ignore', 'ignore', 'pipe'] })
+  proc.stderr!.on('data', (d) => errors.push(String(d)))
+  const run = async (js: string): Promise<unknown> => {
+    const text = Buffer.from(JSON.stringify([js])), body = Buffer.concat([Buffer.alloc(8), text])
+    body.writeUInt32LE(text.length, 0)
+    const b = Buffer.from(await (await fetch(`http://127.0.0.1:${await readFile(told, 'utf8')}/cagir`, { method: 'POST', body, headers: { kanal: 'deneme:calistir' } })).arrayBuffer())
+    const out = JSON.parse(b.subarray(8, 8 + b.readUInt32LE(0)).toString())
+    if (out.error) throw new Error(out.error)
+    const r = JSON.parse(out.value)
+    if (r.error) throw new Error(r.error)
+    return r.value
+  }
+  for (let i = 0; ; i++) {
+    if (await run('!!document.querySelector(".app")').catch(() => false)) return run
+    if (i > 60 || proc.exitCode !== null) throw new Error(`Pencere açılmadı (${proc.exitCode}): ${errors.join('')}`)
+    await new Promise((r) => setTimeout(r, 250))
+  }
 }
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
 /** Elektrik kesintisi gibi: ana süreç bir anda öldürülür. */
@@ -99,7 +117,7 @@ export async function killApp(): Promise<void> {
   asker?.close()
 }
 /** Pencerenin test tutamağı (uyg/pencere/src/deneme.rs). */
-export const host = <T = unknown>(op: string, ...args: unknown[]): Promise<T> => page.evaluate(([op, args]) => (window as never as { __medpdfCagir(c: string, ...a: unknown[]): Promise<unknown> }).__medpdfCagir(`deneme:${op}`, ...args as unknown[]), [op, args] as const) as Promise<T>
+export const host = async <T = unknown>(op: string, ...args: unknown[]): Promise<T> => BRIDGE && op === 'size' ? await page.setViewportSize({ width: args[0] as number, height: args[1] as number }) as T : page.evaluate(([op, args]) => (window as never as { __medpdfCagir(c: string, ...a: unknown[]): Promise<unknown> }).__medpdfCagir(`deneme:${op}`, ...args as unknown[]), [op, args] as const) as Promise<T>
 export const pages = (): Page[] => (context ? [context] : browser!.contexts()).flatMap((c) => c.pages())
 /** Yerel pencereler otomatik testte açılamaz; yanıtları önceden verilir. */
 export const answers = async (o: Reply): Promise<void> => { reply = o; boxes = 0 }

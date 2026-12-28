@@ -1,5 +1,6 @@
 /** Sayfanın üstündeki not araçları, notlar ve doldurulabilir form alanları. Ölçüler sayfa noktasıdır; `k` ekrana çevirir. */
 import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from 'react'
+import { flushSync } from 'react-dom'
 import type { Color, DocState, Edit, Field, NewNote, Note, NoteKind, PageMarks, Rect, TextRun } from '../shared/types'
 import { around, type Point } from '../shared/shapes'
 import { EraserSurface, PolySurface, RUBBER, ShapeSurface, type ClickShape, type Draft, type DragShape } from './DrawSurfaces'
@@ -272,7 +273,7 @@ function NoteBox({ note, k, page, on, onSelect, onRemove, onMove }: {
     onPointerMove: (e: React.PointerEvent) => {
       if (!from.current) return
       const d = { x: (e.clientX - from.current.x) / k, y: (e.clientY - from.current.y) / k }
-      if (by || Math.hypot(d.x, d.y) * k > 4) setBy(d)
+      if (by || Math.hypot(d.x, d.y) * k > 4) flushSync(() => setBy(d))
     },
     onPointerCancel: () => { from.current = null; setBy(null) },
     onPointerUp: () => { from.current = null; if (by) void onMove(x, y).then((ok) => { if (!ok) setBy(null) }) }
@@ -442,7 +443,7 @@ function PointSurface({ tool, marking, k, width, height, layer, onAdd, onAttach 
   const point = (e: React.PointerEvent): Point => { const b = e.currentTarget.getBoundingClientRect(); return [Math.max(0, Math.min(b.width, e.clientX - b.left)) / k, Math.max(0, Math.min(b.height, e.clientY - b.top)) / k] }
   const pull = tool === 'callout' && {
     onPointerDown: (e: React.PointerEvent<HTMLElement>) => { if (e.button || at) return; e.currentTarget.setPointerCapture(e.pointerId); const p = point(e); setDrag({ from: p, to: p }) },
-    onPointerMove: (e: React.PointerEvent) => { if (drag) setDrag({ ...drag, to: point(e) }) },
+    onPointerMove: (e: React.PointerEvent) => { if (drag) { const to = point(e); flushSync(() => setDrag({ ...drag, to })) } },
     onPointerCancel: () => setDrag(null),
     onPointerUp: () => {
       if (!drag) return
