@@ -13,4 +13,4 @@ dpkg -l | grep -E 'webkit2gtk|libgl1-mesa|libegl'
 bak ekran-dmabuf WEBKIT_DISABLE_DMABUF_RENDERER=1
 bak ekran-bilesim WEBKIT_DISABLE_COMPOSITING_MODE=1
 bak ekran-yazilim LIBGL_ALWAYS_SOFTWARE=1
-echo '::error::Pencere boş açıldı'
+echo '::error::Pencere boş açıldı'; exit 1

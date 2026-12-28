@@ -70,6 +70,8 @@ fn fetch_up_to(u: &str, limit: u64) -> Sonuc<Yanit> {
     let r = crate::guncelle::agent().get(u.as_str()).config().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(180))).build().call().map_err(why)?;
     let code = r.status().as_u16() as i32;
     let pdf = code < 400 && r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/pdf"));
+    let head = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();
+    if !pdf && code < 400 && code != 204 && (head("content-disposition").trim_start().starts_with("attachment") || ["application/zip", "application/octet-stream", "application/vnd.", "application/msword", "application/x-"].iter().any(|t| head("content-type").starts_with(t))) { return hata(INDIRME) }
     if !pdf { return Ok(if r.into_body().into_reader().read(&mut [0]).is_ok_and(|n| n == 0) { Yanit::Bos(code) } else { Yanit::Sayfa }) }
     let b = r.into_body().into_with_config().limit(limit).read_to_vec().map_err(why)?;
     if !b[..b.len().min(1024)].windows(4).any(|w| w == b"%PDF") { return hata("Bu adresteki dosya geçerli bir PDF değil.") }

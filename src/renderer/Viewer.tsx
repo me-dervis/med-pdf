@@ -136,7 +136,9 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
   const anchor = useRef(initialPlace?.page ?? initialPage)
   /** Belge açılırken pencere daha yerleşiyor olabilir; kullanıcı dokunana ya da süre dolana dek istenen yer korunur. */
   const landing = useRef(true)
-  const landingTop = (): number => !present && initialPlace && spots[initialPlace.page] ? spots[initialPlace.page].top + initialPlace.y * k : initialPage ? topOf(initialPage) : 0
+  /** Kaydırıldıkça dışarıda değişen yer değil, açılıştaki yer istenir. */
+  const wanted = useRef(initialPlace).current
+  const landingTop = (): number => !present && wanted && spots[wanted.page] ? spots[wanted.page].top + wanted.y * k : initialPage ? topOf(initialPage) : 0
   useEffect(() => {
     const el = box.current!
     const land = (): void => { landing.current = false }

@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { PDFDocument, PDFName, type PDFDict } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { host, button, drawn, file, killApp, launch, page, shots } from './harness'
+import { host, button, dir, drawn, file, killApp, launch, page, shots } from './harness'
 
 const menu = async (...names: string[]): Promise<void> => {
   await button('Menü', true).click()
@@ -106,7 +106,8 @@ test('yinele, belge özellikleri, not yazarı, son dosyalar ve son oturum', asyn
   await page.getByText('Kaydedildi', { exact: true }).waitFor()
   const note = (await PDFDocument.load(await readFile(f))).getPage(0).node.Annots()!.lookup(0) as PDFDict
   expect((note.lookup(PDFName.of('T')) as never as { decodeText(): string }).decodeText()).toBe('Ayşe Işık')
-  await page.waitForTimeout(1700) // sayfa ve oturum kaydı
+  // Sayfa ve oturum, işler durulunca diske yazılır.
+  await expect.poll(async () => { const j = JSON.parse(await readFile(`${dir}/user/tercihler.json`, 'utf8')); return [j.recent[0]?.page, j.session.length] }, { timeout: 8000 }).toEqual([5, 1])
 
   await killApp()
   await launch()
