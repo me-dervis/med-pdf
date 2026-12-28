@@ -525,7 +525,7 @@ export function App() {
     }}>
       {mode !== 'present' && <header className="titlebar">
         <AppMenu list={menu} />
-        <span className="brand">MED-PDF-RUST</span>
+        <span className="brand">MED-PDF</span>
         <button className={doc ? 'home-tab' : 'home-tab on'} aria-current={!doc} aria-label="Başlangıç" title="Başlangıç" onClick={() => setActive(null)}><Icon name="home" /><span>Başlangıç</span></button>
         <Tabs docs={docs} active={active} onPick={setActive} onClose={(id) => void close(id)} />
         <button className="update-button theme-button" title="Temayı değiştir" aria-label={`Tema: ${THEME_NAMES[theme]}. Değiştir`} onClick={nextTheme}>

@@ -212,7 +212,7 @@ export interface RecoveryItem { id: string; name: string; path: string | null; s
 export type UpdateState =
   | { phase: 'idle' | 'checking' | 'current' | 'unsupported' }
   | { phase: 'downloading'; version: string; notes: string; percent: number }
-  | { phase: 'ready'; version: string; notes: string; /** Mac: kurulum dosyası indi, simgeyi kullanıcı sürükler. */ manual?: boolean }
+  | { phase: 'ready' | 'installing'; version: string; notes: string; /** Mac'te uygulama yerinde yenilenemiyor; simgeyi kullanıcı sürükler. */ manual?: boolean }
   | { phase: 'error'; message: string }
 
 // --- e-imza

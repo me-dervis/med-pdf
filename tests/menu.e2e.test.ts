@@ -148,7 +148,20 @@ test('güncelleme penceresi, kendiliğinden güncelleme kapalıyken bunu söyler
   await page.screenshot({ path: `${shots}/guncelleme-kapali.png` })
 })
 
-test('Mac güncellemesi: kurulum dosyası inince ne yapılacağı adım adım yazar', async () => {
+test('güncelleme hazır olunca tek düğmeyle kurulur, sürerken yapılacak iş kalmaz', async () => {
+  await launch()
+  await button('Güncelleme').waitFor()
+  await expect.poll(async () => { await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu' }); return button('9.9.9 hazır').count() }).toBe(1)
+  await button('9.9.9 hazır').click()
+  await button('Şimdi güncelle').waitFor()
+  expect(await page.getByText('sürükle').count()).toBe(0)
+  await page.screenshot({ path: `${shots}/guncelleme-hazir.png` })
+  await host('send', 'update:state', { phase: 'installing', version: '9.9.9', notes: '' })
+  await page.getByText('kendiliğinden yeniden açılır').waitFor()
+  expect(await button('Şimdi güncelle').count()).toBe(0)
+})
+
+test('Mac’te uygulama yerinde yenilenemiyorsa ne yapılacağı adım adım yazar', async () => {
   await launch()
   await button('Güncelleme').waitFor()
   // Uygulamanın açılıştaki kendi bildirimi araya girebilir.
@@ -169,7 +182,7 @@ test('sekmeler sığmayınca kayar; etkin sekme görünür, pencere düğmelerin
   /** Etkin sekmenin iki düğmesi de tıklanabilir mi; başlıktaki hiçbir düğme pencere düğmelerine ve birbirine biniyor mu. */
   const look = () => page.evaluate(() => {
     const r = (e: Element) => e.getBoundingClientRect()
-    const nav = r(document.querySelector('.tabs')!), caption = r(document.querySelector('.caption')!), theme = r(document.querySelector('.theme-button')!), update = r(document.querySelector('.theme-button + .update-button')!)
+    const nav = r(document.querySelector('.tabs')!), box = document.querySelector('.caption'), caption = box ? r(box) : { left: innerWidth }, theme = r(document.querySelector('.theme-button')!), update = r(document.querySelector('.theme-button + .update-button')!)
     const free = [...document.querySelectorAll('.tab.on button')].every((b) => { const q = r(b); return b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)) })
     return { free, order: nav.right <= theme.left && theme.right <= update.left && update.right <= caption.left, wide: document.documentElement.scrollWidth <= innerWidth }
   })

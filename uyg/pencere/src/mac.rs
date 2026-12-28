@@ -1,7 +1,7 @@
 //! macOS'a özgü parçalar: sistem menüsü, Uygulamalar klasörüne taşınma ve internet sayfasını PDF'e çevirme.
 use crate::pencere::Pencerem;
 use crate::web::Kagit;
-use cekirdek::guncelle::newer;
+use cekirdek::guncelle::{bundle_version, newer};
 use cekirdek::ileti::Sonuc;
 use cekirdek::pencere::{Hedef, Pencere, Soru, Tur, WebSecenek};
 use objc2::AnyThread;
@@ -33,11 +33,7 @@ pub fn menu(h: &AppHandle) -> tauri::Result<()> {
     h.on_menu_event(|h, e| { let w = h.state::<Arc<Pencerem>>(); if e.id() == "quit" { w.close() } else { w.send("command", &json!(e.id().as_ref())) } });
     Ok(())
 }
-fn version(app: &Path) -> Option<Option<String>> {
-    if !app.exists() { return None }
-    let t = std::fs::read_to_string(app.join("Contents/Info.plist")).unwrap_or_default();
-    Some(t.split("<key>CFBundleShortVersionString</key>").nth(1).and_then(|r| r.split("<string>").nth(1)).and_then(|r| r.split("</string>").next()).map(|s| s.trim().to_string()))
-}
+fn version(app: &Path) -> Option<Option<String>> { app.exists().then(|| bundle_version(app)) }
 /// Uygulama kurulum diskinden ya da İndirilenler'den açıldıysa Uygulamalar klasörüne taşımayı önerir.
 pub fn offer_move(h: &AppHandle, veri: &Path) {
     let Some(me) = std::env::current_exe().ok().and_then(|p| p.ancestors().find(|a| a.extension().is_some_and(|e| e == "app")).map(Path::to_path_buf)) else { return };

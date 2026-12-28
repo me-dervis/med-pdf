@@ -10,3 +10,4 @@
   !insertmacro MUI_PAGE_WELCOME
 !macroend
 
+!include "${BUILD_RESOURCES_DIR}\guncelleme.nsh"

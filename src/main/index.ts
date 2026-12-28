@@ -101,7 +101,7 @@ function createWindow(): void {
   if (win) return
   const frame = FRAMES[lastTheme()]
   win = new BrowserWindow({
-    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: !TEST, backgroundColor: frame.color, title: 'MED-PDF-RUST',
+    width: 1280, height: 860, minWidth: 720, minHeight: 480, show: !TEST, backgroundColor: frame.color, title: 'MED-PDF',
     titleBarStyle: 'hidden', titleBarOverlay: { ...frame, height: 40 },
     webPreferences: { preload: join(import.meta.dirname, '../preload/index.cjs'), sandbox: true, contextIsolation: true, nodeIntegration: false }
   })

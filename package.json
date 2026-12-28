@@ -1,7 +1,7 @@
 {
   "name": "med-pdf-rust",
   "productName": "MED-PDF-RUST",
-  "version": "0.21.6-rust.1",
+  "version": "0.21.7",
   "description": "MED-PDF: Rust tarama hattı denemesi",
   "license": "MIT",
   "main": "out/main/index.js",

@@ -1,10 +1,11 @@
 /** Belge süreci: her açık PDF için bir tane çalışır. Çökerse yalnızca o belge yeniden yüklenir. */
+import { readFileSync } from 'node:fs'
 import { EXIT_BROKEN, EXIT_MEMORY } from '../shared/engine-wire'
 import { loadPdfium, outOfMemory, PdfError } from './pdf-document'
 import { Session } from './session'
 
 const port = process.parentPort
-const session = loadPdfium().then((m) => new Session(m))
+const session = loadPdfium(readFileSync(process.argv[2])).then((m) => new Session(m))
 
 interface Request { id: number; op: string; args: unknown[] }
 /** İstekler sırayla işlenir; yarım kalmış bir düzenlemenin arasına başka istek girmez. */

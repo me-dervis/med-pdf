@@ -1,5 +1,5 @@
 # v1.0.0 gibi bir etiket gönderilince üç platformu derler ve taslak sürüm oluşturur; taslak elle yayımlanır.
-# `deneme/**` dallarında aynı işi yapar ama yayımlamaz: paket MED-PDF-RUST adıyla, asıl uygulamadan ayrı kurulur ve iş çıktısı olarak durur.
+# `deneme/**` dallarında aynı paketi yapar ama yayımlamaz; iş çıktısı olarak durur.
 name: Surum
 on:
   push:
@@ -21,7 +21,7 @@ jobs:
     defaults: { run: { shell: bash } }
     env:
       CARGO_BUILD_TARGET: ${{ matrix.target }}
-      MEDPDF_AD: ${{ github.ref_type == 'tag' && 'MED-PDF' || 'MED-PDF-RUST' }}
+      MEDPDF_AD: MED-PDF
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
@@ -43,6 +43,7 @@ jobs:
           restore-keys: rust-${{ matrix.platform }}-
       - run: yerel/kur.sh ${{ matrix.platform }}
       - run: |
+          command -v cygpath >/dev/null && PWD=$(cygpath -m "$PWD")
           echo "MEDPDF_ARA=$PWD/ara-${{ matrix.platform }}" >> "$GITHUB_ENV"
           echo "MEDPDF_KITAPLIK=$PWD/ara-${{ matrix.platform }}/kitaplik" >> "$GITHUB_ENV"
           echo "MEDPDF_ISLEMCI=${MATRIX##*-}" >> "$GITHUB_ENV"
@@ -72,6 +73,10 @@ jobs:
           pkill -f "medpdf-motor|${MEDPDF_AD,,}$" || true
           sudo apt-get remove -y ${MEDPDF_AD,,}
           if command -v ${MEDPDF_AD,,}; then exit 1; fi
+      # Yayındaki sürüm güncellenince menü çıkmamalı, uygulama yeni sürümle yeniden açılmalı.
+      - if: runner.os == 'Windows'
+        shell: powershell
+        run: uyg/betik/yukseltme.ps1
       # Pencere testleri: paketteki motorla, testlere yanıt veren ayrı bir pencere derlemesiyle.
       - name: Pencere testleri
         run: |

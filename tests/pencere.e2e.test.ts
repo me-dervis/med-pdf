@@ -51,7 +51,8 @@ test('eski sürümün arayüz seçimleri bir kez taşınır', async () => {
   await rm(from, { recursive: true })
 })
 
-test('arayüz hazır olmadan basılan kısayol kaybolmaz', async () => {
+// Mac'te kısayolu sistem menüsü karşılar.
+test.skipIf(process.platform === 'darwin')('arayüz hazır olmadan basılan kısayol kaybolmaz', async () => {
   await launch()
   await answers({ open: await file('erken.pdf', await makePdf({ pages: ['Bir'] })) })
   await page.addInitScript(() => document.addEventListener('readystatechange', () => { if (document.readyState === 'interactive') window.dispatchEvent(new KeyboardEvent('keydown', { key: 'o', code: 'KeyO', ctrlKey: true })) }))

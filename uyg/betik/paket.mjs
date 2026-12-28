@@ -5,6 +5,7 @@ import { chmodSync, cpSync, existsSync, mkdirSync, readFileSync, readdirSync, rm
 import { createRequire } from 'node:module'
 import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
+import { licences } from './lisanslar.mjs'
 
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const os = { win32: 'win', darwin: 'mac', linux: 'linux' }[process.platform]
@@ -45,6 +46,7 @@ put(join(root, 'yerel/dil'), join(res, 'dil'))
 mkdirSync(join(res, 'lisans'), { recursive: true })
 for (const f of readdirSync(libs).filter((f) => /LICENSE/.test(f))) put(join(libs, f), join(res, 'lisans', f))
 put(join(root, 'src/engine/fonts/OFL.txt'), join(res, 'lisans/OFL.txt'))
+licences(root, triple, join(res, 'lisans/PARCALAR.txt'))
 if (repo) writeFileSync(join(res, 'guncelleme.txt'), repo)
 if (os === 'win') {
   put(join(root, 'native/bin/medpdf-yazdir.exe'), join(res, 'medpdf-yazdir.exe'))

@@ -6,7 +6,7 @@ export function UpdateDialog({ state, version, automatic, onClose, onCheck, onIn
 }) {
   const next = 'version' in state ? state.version : null
   const title = { idle: 'Güncellemeler', checking: 'Güncelleme aranıyor', current: 'MED-PDF güncel', unsupported: 'Güncelleme kaynağı tanımlı değil',
-    downloading: `MED-PDF ${next} indiriliyor`, ready: `MED-PDF ${next} hazır`, error: 'Güncelleme alınamadı' }[state.phase]
+    downloading: `MED-PDF ${next} indiriliyor`, ready: `MED-PDF ${next} hazır`, installing: `MED-PDF ${next} kuruluyor`, error: 'Güncelleme alınamadı' }[state.phase]
   return (
     <Modal onClose={onClose} className="update">
       <div className="update-sheets" aria-hidden="true">
@@ -21,15 +21,16 @@ export function UpdateDialog({ state, version, automatic, onClose, onCheck, onIn
         {state.phase === 'downloading' && (
           <><progress max={100} value={state.percent} aria-label="İndirme" /><p>Yüzde {state.percent}. İndirme sürerken çalışmaya devam edebilirsin.</p></>
         )}
-        {state.phase === 'ready' && !state.manual && <p>Kurulum için uygulama yeniden başlar. Kaydedilmemiş belgeler önce sana sorulur.</p>}
+        {state.phase === 'ready' && !state.manual && <p>MED-PDF kapanır, yenilenir ve kendiliğinden yeniden açılır. Kaydedilmemiş belgeler önce sana sorulur.</p>}
+        {state.phase === 'installing' && <p>Bir şey yapman gerekmiyor. MED-PDF birazdan kendiliğinden yeniden açılır.</p>}
         {state.phase === 'ready' && state.manual && (
           <><p>MED-PDF kapanır ve kurulum penceresi açılır. Kaydedilmemiş belgeler önce sana sorulur.</p>
             <ol><li>MED-PDF simgesini Uygulamalar klasörüne sürükle.</li><li>Sorarsa “Değiştir” de.</li><li>MED-PDF’i Uygulamalar’dan yeniden aç.</li></ol></>
         )}
         {'notes' in state && state.notes && <div className="notes"><h3>Bu sürümde</h3><p>{state.notes}</p></div>}
         <div className="actions">
-          <button className="button quiet" onClick={onClose}>{state.phase === 'ready' ? state.manual ? 'Sonra' : 'Çıkarken kur' : 'Kapat'}</button>
-          {state.phase === 'ready' && <button className="button primary" onClick={onInstall}>{state.manual ? 'Kapat ve kur' : 'Yeniden başlat ve kur'}</button>}
+          {state.phase !== 'installing' && <button className="button quiet" onClick={onClose}>{state.phase === 'ready' ? state.manual ? 'Sonra' : 'Çıkarken kur' : 'Kapat'}</button>}
+          {state.phase === 'ready' && <button className="button primary" onClick={onInstall}>{state.manual ? 'Kapat ve kur' : 'Şimdi güncelle'}</button>}
           {(state.phase === 'current' || state.phase === 'error' || state.phase === 'idle') && <button className="button primary" onClick={onCheck}>Şimdi denetle</button>}
         </div>
       </div>

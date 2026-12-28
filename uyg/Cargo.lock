@@ -2497,7 +2497,7 @@ dependencies = [
 
 [[package]]
 name = "med-pdf"
-version = "0.99.0"
+version = "0.21.7"
 dependencies = [
  "arboard",
  "gtk",
@@ -2522,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "medpdf-cekirdek"
-version = "0.99.0"
+version = "0.21.7"
 dependencies = [
  "base64 0.22.1",
  "chrono",
@@ -2545,7 +2545,7 @@ dependencies = [
 
 [[package]]
 name = "medpdf-motor"
-version = "0.99.0"
+version = "0.21.7"
 dependencies = [
  "aes",
  "base64 0.22.1",

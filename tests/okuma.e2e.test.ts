@@ -83,8 +83,8 @@ test('sesli okuma paragrafları sırayla okur ve sayfada gösterir', async () =>
   await page.evaluate(() => {
     const w = window as never as { said: string[] }
     w.said = []
-    // Test tarayıcısında ses motoru olmayabilir.
-    if (!window.speechSynthesis) Object.defineProperty(window, 'speechSynthesis', { value: Object.assign(new EventTarget(), { cancel() {} }) })
+    // Ses motoru test tarayıcısında olmayabilir ya da gerçekten konuşabilir.
+    Object.defineProperty(window, 'speechSynthesis', { value: Object.assign(new EventTarget(), { cancel() {} }) })
     speechSynthesis.getVoices = () => [{ voiceURI: 'tr', name: 'Microsoft Deneme', lang: 'tr-TR', default: true, localService: true }] as SpeechSynthesisVoice[]
     window.SpeechSynthesisUtterance = class { onend?: () => void; constructor(public text: string) {} } as never
     speechSynthesis.speak = (u) => { w.said.push(u.text); setTimeout(() => (u as never as { onend(): void }).onend(), 400) }

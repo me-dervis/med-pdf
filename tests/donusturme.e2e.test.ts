@@ -6,7 +6,7 @@ import type { AddressInfo } from 'node:net'
 import { PDFDocument, StandardFonts } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf, PNG, scanPdf } from './fixtures'
-import { answers, dir, file, launch, openDoc, page, tool, values } from './harness'
+import { answers, dir, file, launch, openDoc, page, shots, tool, values } from './harness'
 
 test('dışa aktarma, dosyadan ve web sayfasından PDF', async () => {
   await launch()
@@ -64,7 +64,12 @@ test('web sayfası: sunucunun sayfası basılır, tarayıcının hata sayfası b
   const go = async (path: string, over = {}) => ((await tool('fromWeb', null, values('fromWeb', { url: path.includes(':') ? path : `http://127.0.0.1:${port(s)}${path}`, ...over })))!.open![0] as { doc: { id: string; info: { pages: { width: number; height: number }[] } } }).doc
   const text = (d: string, n = 0) => page.evaluate(([x, n]) => (window as never as { medpdf: { text(d: string, n: number): Promise<{ text: string }[]> } }).medpdf.text(x as string, n as number), [d, n]).then((l) => l.map((x) => x.text).join(' '))
   expect(await text((await go('/404')).id)).toMatch(/Aradığın yok/)
-  expect(await text((await go('/401')).id)).toMatch(/Giriş gerek/)
+  const login = await go('/401'), said = await text(login.id)
+  if (!/Giriş gerek/.test(said)) { // nedenini görmek için belge saklanır
+    await answers({ save: `${process.cwd()}/${shots}/giris.pdf` })
+    await page.evaluate((d) => (window as never as { medpdf: { save(d: string, as: boolean): Promise<unknown> } }).medpdf.save(d, true), login.id)
+  }
+  expect(said).toMatch(/Giriş gerek/)
   for (const p of ['/pdf', '/ek', `http://ad:parola@127.0.0.1:${port(s)}/pdf`]) { const d = await go(p); expect(d.info.pages).toHaveLength(2); expect(await text(d.id, 1)).toMatch(/Iki/) }
   expect(seen.filter((u) => u === '/pdf')).toEqual([])
   for (const [p, why] of [['/dongu', /yönlendiriyor/], ['/bos', /böyle bir sayfa yok \(404\)/], ['/204', /boş yanıt/], ['/zip', /indirilen bir dosya/], [`https://127.0.0.1:${port(t)}/`, /sertifikası geçersiz/], ['http://yok.invalid/', /adres bulunamadı/]] as const) await expect(go(p), p).rejects.toThrow(why)
@@ -143,7 +148,8 @@ test('düz yazı: uygulamanın yazı tipinde olmayan harfler ? olmaz, dışa akt
   await answers({ save: `${dir}/harf-cikti.txt` })
   await tool('export', d.id, values('export', { format: 'txt' }))
   const t = (await readFile(`${dir}/harf-cikti.txt`, 'utf8')).normalize('NFKC')
-  for (const w of ['çığ', '😀', '漢字', '& <b>', ...'שלוםسلام', 'son satır']) expect(t).toContain(w)
+  // Mac ve Linux emojiyi PDF'e yazı olarak değil, resim olarak koyar.
+  for (const w of ['çığ', ...(process.platform === 'win32' ? ['😀'] : []), '漢字', '& <b>', ...'שלוםسلام', 'son satır']) expect(t).toContain(w)
   expect(t).not.toMatch(/[?\ufffd]/)
   await answers({ save: `${dir}/harf-cikti.rtf` })
   await tool('export', d.id, values('export', { format: 'rtf' }))

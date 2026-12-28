@@ -76,6 +76,11 @@ pub fn fetch(dir: &Path, f: &Dosya, url: &str, mut percent: impl FnMut(u64)) -> 
     if r.is_err() { let _ = std::fs::remove_file(&part); }
     r.map(|_| target)
 }
+/// Güncelleme, kullanıcıya iş düşmeden kurulabilir mi.
+#[cfg(target_os = "macos")]
+fn in_place() -> bool { yerinde::bundle().is_some() }
+#[cfg(not(target_os = "macos"))]
+fn in_place() -> bool { true }
 #[derive(Default)]
 struct Ic { state: Value, file: Option<(PathBuf, String)>, busy: bool, started: bool }
 impl Ic {
@@ -131,14 +136,14 @@ impl Guncelle {
             let r = fetch(&me.ort.veri.join("guncelleme"), &f, &url, show);
             me.ic.lock().unwrap().busy = false;
             match r {
-                Ok(p) => { me.ic.lock().unwrap().file = Some((p, f.sha512.clone())); let mut s = json!({ "phase": "ready", "version": version, "notes": notes }); if cfg!(target_os = "macos") { s["manual"] = json!(true) } me.set(s) }
+                Ok(p) => { me.ic.lock().unwrap().file = Some((p, f.sha512.clone())); let mut s = json!({ "phase": "ready", "version": version, "notes": notes }); if !in_place() { s["manual"] = json!(true) } me.set(s) }
                 Err(e) => me.failed(&e)
             }
         });
         Ok(true)
     }
     pub fn started(&self) -> bool { self.ic.lock().unwrap().started }
-    /// Kurulumu başlatır; çağıran uygulamayı kapatmalıdır. Mac'te kurulum penceresi açılır: açık uygulamanın yerine yenisi konamaz.
+    /// Kurulumu başlatır; çağıran uygulamayı kapatmalıdır. Kurulum menüsü görünmez. Mac'te uygulama yerinde yenilenemezse kurulum penceresi açılır.
     /// `quiet`: uygulama zaten kapanıyor; pencere göstermeden kurulur ve yeniden açılmaz.
     pub fn install(&self, quiet: bool) -> Sonuc<bool> {
         let mut i = self.ic.lock().unwrap();
@@ -150,22 +155,101 @@ impl Guncelle {
             return if quiet { Ok(false) } else { hata(M) }
         };
         i.started = true;
+        let mut s = i.state.clone();
         drop(i);
-        if cfg!(target_os = "macos") {
+        if !quiet { s["phase"] = json!("installing"); self.set(s.clone()) }
+        #[cfg(target_os = "macos")]
+        {
+            let r = yerinde::bundle().ok_or_else(|| "uygulama yerinde yenilenemez".to_string()).and_then(|app| yerinde::swap(&p, &app, s["version"].as_str().unwrap_or_default()).map(|old| (app, old)));
+            match r { Ok((app, old)) => { after_exit(&old, &app, !quiet)?; return Ok(true) } Err(e) => eprintln!("Güncelleme: {e}") }
             if quiet { return Ok(false) }
             if self.ort.pencere.open_path(&p) { return Ok(true) }
             self.set(json!({ "phase": "error", "message": "Kurulum dosyası açılamadı. Yeniden denetleyince baştan indirilir." }));
             return hata("Kurulum dosyası açılamadı. Güncellemeyi yeniden denetle.")
         }
-        if cfg!(windows) { std::process::Command::new(&p).args(if quiet { &["--updated", "/S"][..] } else { &["--updated", "--force-run"] }).spawn()?; return Ok(true) }
+        #[cfg(windows)]
+        { std::process::Command::new(&p).args(if quiet { &["--updated", "/S"][..] } else { &["--updated", "--force-run"] }).spawn()?; Ok(true) }
+        #[cfg(not(any(windows, target_os = "macos")))]
+        {
         let app = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Güncellenecek dosya bulunamadı.")?);
         let tmp = app.with_extension("yeni");
         std::fs::copy(&p, &tmp)?;
-        #[cfg(unix)]
         { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
         std::fs::rename(&tmp, &app)?;
-        if !quiet { std::process::Command::new(&app).spawn()?; }
+        after_exit(Path::new(""), &app, !quiet)?;
         Ok(true)
+        }
+    }
+}
+/// `Info.plist` içindeki sürüm.
+pub fn bundle_version(app: &Path) -> Option<String> {
+    let t = std::fs::read_to_string(app.join("Contents/Info.plist")).ok()?;
+    Some(t.split("<key>CFBundleShortVersionString</key>").nth(1)?.split("<string>").nth(1)?.split("</string>").next()?.trim().to_string())
+}
+/// Uygulama kapanınca eski kopyayı siler ve istenirse yenisini açar. Açık uygulama kendi yerine ikinci kopya başlatamaz.
+#[cfg(unix)]
+fn after_exit(old: &Path, app: &Path, open: bool) -> std::io::Result<()> {
+    let run = if !open { ":" } else if cfg!(target_os = "macos") { "open -n \"$3\"" } else { "exec \"$3\"" };
+    let s = format!("i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; [ -z \"$2\" ] || rm -rf \"$2\"; {run}");
+    std::process::Command::new("sh").args(["-c", &s, "sh", &std::process::id().to_string()]).arg(old).arg(app).spawn().map(|_| ())
+}
+#[cfg(target_os = "macos")]
+mod yerinde {
+    use super::{Path, PathBuf, bundle_version};
+    use std::process::Command;
+    fn run(c: &mut Command) -> Result<(), String> { let o = c.output().map_err(|e| e.to_string())?; if o.status.success() { Ok(()) } else { Err(String::from_utf8_lossy(&o.stderr).trim().into()) } }
+    /// Çalışan uygulamanın paketi; kurulum diskinden ya da macOS'un salt okunur geçici yerinden açıldıysa yoktur.
+    pub fn bundle() -> Option<PathBuf> {
+        let app = std::env::current_exe().ok()?.ancestors().find(|a| a.extension().is_some_and(|e| e == "app"))?.to_path_buf();
+        if app.starts_with("/Volumes") || app.to_string_lossy().contains("/AppTranslocation/") { return None }
+        let probe = app.with_file_name(format!(".{}", crate::dosya::uuid()));
+        std::fs::create_dir(&probe).ok()?;
+        std::fs::remove_dir(probe).ok()?;
+        Some(app)
+    }
+    /// Kurulum dosyasındaki uygulamayı denetleyip `app`in yerine koyar; eskisinin durduğu yeri verir. Yarıda kalırsa eski uygulama yerindedir.
+    pub fn swap(dmg: &Path, app: &Path, version: &str) -> Result<PathBuf, String> {
+        let io = |e: std::io::Error| e.to_string();
+        let id = crate::dosya::uuid();
+        let (disk, new, old) = (std::env::temp_dir().join(format!("medpdf-{id}")), app.with_file_name(format!(".medpdf-yeni-{id}.app")), app.with_file_name(format!(".medpdf-eski-{id}.app")));
+        std::fs::create_dir(&disk).map_err(io)?;
+        let r = run(Command::new("hdiutil").args(["attach", "-nobrowse", "-readonly", "-noautoopen", "-mountpoint"]).arg(&disk).arg(dmg)).and_then(|_| {
+            let r = run(Command::new("ditto").arg(disk.join(app.file_name().unwrap())).arg(&new));
+            let _ = run(Command::new("hdiutil").args(["detach", "-force"]).arg(&disk));
+            r
+        }).and_then(|_| run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&new)))
+            .and_then(|_| if bundle_version(&new).as_deref() == Some(version) { Ok(()) } else { Err("kurulum dosyasındaki sürüm beklenen değil".into()) })
+            .and_then(|_| std::fs::rename(app, &old).map_err(io))
+            .and_then(|_| std::fs::rename(&new, app).map_err(|e| { let _ = std::fs::rename(&old, app); e.to_string() }));
+        let _ = std::fs::remove_dir(&disk);
+        if r.is_err() { let _ = std::fs::remove_dir_all(&new); }
+        r.map(|_| old)
+    }
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+        fn make(dir: &Path, v: &str) -> PathBuf {
+            let app = dir.join("Deneme.app");
+            std::fs::create_dir_all(app.join("Contents/MacOS")).unwrap();
+            std::fs::write(app.join("Contents/Info.plist"), format!("<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>CFBundleExecutable</key><string>d</string><key>CFBundleIdentifier</key><string>org.medpdf.deneme</string><key>CFBundleShortVersionString</key><string>{v}</string></dict></plist>")).unwrap();
+            std::fs::copy("/bin/echo", app.join("Contents/MacOS/d")).unwrap();
+            run(Command::new("codesign").args(["--force", "--sign", "-"]).arg(&app)).unwrap();
+            app
+        }
+        #[test]
+        fn bundle_is_replaced_or_left_alone() {
+            let d = std::env::temp_dir().join(format!("medpdf-test-{}", crate::dosya::uuid()));
+            let app = make(&d.join("kurulu"), "1.0.0");
+            make(&d.join("yeni"), "2.0.0");
+            let dmg = d.join("yeni.dmg");
+            run(Command::new("hdiutil").args(["create", "-srcfolder"]).arg(d.join("yeni")).arg(&dmg)).unwrap();
+            let count = || std::fs::read_dir(d.join("kurulu")).unwrap().count();
+            assert!(swap(&dmg, &app, "3.0.0").is_err());
+            assert_eq!((bundle_version(&app).as_deref(), count()), (Some("1.0.0"), 1));
+            let old = swap(&dmg, &app, "2.0.0").unwrap();
+            assert_eq!((bundle_version(&app).as_deref(), bundle_version(&old).as_deref(), count()), (Some("2.0.0"), Some("1.0.0"), 2));
+            std::fs::remove_dir_all(d).unwrap();
+        }
     }
 }
 /// Sürüm notu Markdown yazılır; arayüze düz metin gider.

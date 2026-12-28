@@ -44,3 +44,5 @@
 !macro customUnInstall
   !insertmacro medUnassociate "pdf" "PDF belgesi"
 !macroend
+
+!include "${BUILD_RESOURCES_DIR}\guncelleme.nsh"
