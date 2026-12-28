@@ -39,6 +39,11 @@ test('toplu işlem: adımlar eklenir, saklanır, bozuk dosya ötekileri durdurma
   // Aynı klasöre ikinci kez: üstüne yazılmaz.
   await tool('batch', null, { files: [list[1]], password: '', steps: JSON.stringify([{ tool: 'flatten', values: {} }, { tool: 'watermark', values: values('watermark', { text: 'X' }) }]) })
   expect((await readdir(out)).sort()).toEqual(['a.pdf', 'b (2).pdf', 'b.pdf'])
+  // Yapacak işi olmayan adım atlanır; ötekiler yapılır.
+  const r = await tool('batch', null, { files: [list[1]], password: '', steps: JSON.stringify([{ tool: 'removeDecor', values: {} }, { tool: 'watermark', values: values('watermark', { text: 'X' }) }]) })
+  expect(r).toMatchObject({ report: { title: '1 / 1 dosya tamamlandı' } })
+  expect(JSON.stringify(r)).toContain('adımı atlandı')
+  expect((await readdir(out)).sort()).toEqual(['a.pdf', 'b (2).pdf', 'b (3).pdf', 'b.pdf'])
 }, 60_000)
 
 test('karşılaştırma sonucu listelenir, işaretli kopya açılır; sık kullanılan araç çubukta durur', async () => {

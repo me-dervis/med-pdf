@@ -4,7 +4,7 @@
  */
 import { NO_ROOM, SIDE_EFFECT } from '../shared/types'
 import type { Align, BlockChange, Color, ContentEdit, EditBlock, EditLine, EditPage, EditRun, LiftWord, OutLine, Rect, RunStyle } from '../shared/types'
-import { bounds, commit, OBJ, onlyPicture, picture, withAt } from './content'
+import { bounds, commit, OBJ, layPicture, picture, withAt } from './content'
 import { face, families, nearest, type Face } from './families'
 import { DRAWN, mathCodes, objectTexts, type Drawn, type Dotted } from './mend'
 import { PdfDocument, PdfError } from './pdf-document'
@@ -856,9 +856,13 @@ function erase(data: Uint8Array, W: number, H: number, k: number, r: Rect): void
 /** Sayfanın yazıları silinmiş görüntüsü (JPEG). Uzun belgede sayfalar iş süreçlerinde hazırlanır; belge süreci yalnızca yerleştirir. */
 export const liftPicture = (d: PdfDocument, page: number, dpi: number, words: Pick<LiftWord, 'ink'>[]): Uint8Array => picture(d, page, dpi, (data, w, h, k) => { for (const x of words) erase(data, w, h, k, x.ink) }, true)
 export function lift(d: PdfDocument, e: Extract<ContentEdit, { type: 'lift' }>): void {
-  onlyPicture(d, e.page, e.picture ?? liftPicture(d, e.page, e.dpi, e.words), true)
-  d.withText(e.page, (page, tp) => {
+  const jpg = e.picture ?? liftPicture(d, e.page, e.dpi, e.words)
+  d.withPage(e.page, (page) => {
+    layPicture(d, page, jpg, true)
+    const tp = d.m.FPDFText_LoadPage(page)
+    if (!tp) fail('Sayfanın metni okunamadı.')
     const s = sheet(d, page, tp)
+    d.m.FPDFText_ClosePage(tp)
     const pens = new Pens(d, page, s)
     const style = (x: LiftWord): RunStyle => ({ source: -1, family: x.family, near: x.family, size: x.size, color: x.color, bold: x.bold, italic: x.italic, stretch: x.stretch, track: 0 })
     const known = (x: LiftWord): LiftWord => { try { pens.want(style(x), x.text); return x } catch { const text = [...x.text].map((c) => { try { pens.want(style(x), c); return c } catch { return '' } }).join(''); return { ...x, text } } }

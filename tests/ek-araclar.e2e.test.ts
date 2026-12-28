@@ -3,7 +3,7 @@ import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { TOOLS } from '../src/shared/tools'
 import { makePdf } from './fixtures'
-import { answers, button, dir, drawn, file, launch, openDoc, page, shots, tool, values } from './harness'
+import { answers, asked, button, dir, drawn, file, launch, openDoc, page, shots, tool, values } from './harness'
 
 test('yeni araçlar gerçek süreçlerle çalışır', async () => {
   await launch()
@@ -29,6 +29,8 @@ test('yeni araçlar gerçek süreçlerle çalışır', async () => {
   expect(await go('split', { by: 'blank' })).toMatchObject({ message: '2 dosyaya bölündü' })
   expect(await readdir(out)).toHaveLength(2)
   expect(await go('autoName')).toMatchObject({ message: 'adli.pdf kaydedildi' })
+  await tool('autoName', await openDoc(await file('cizgi.pdf', await makePdf({ pages: ['===== Karar metni, ====='] }))))
+  expect(asked.findLast((q) => q.kind === 'save')!.args.defaultPath).toBe('Karar metni.pdf')
   const broken = await file('bozuk.pdf', Buffer.concat([Buffer.from('cop'.repeat(900)), await makePdf({ pages: ['Kurtul'] })]))
   expect(await go('repair', { files: [broken, await file('yazi.pdf', Buffer.from('degil'))] })).toMatchObject({ report: { title: '1 / 2 dosya onarıldı' } })
   const md = await file('not.md', Buffer.from('# Başlık\n\nBir **kalın** söz\n\n| A | B |\n|---|---|\n| 1 | 2 |\n\n<script>document.body.innerHTML="KOTU"</script>'))

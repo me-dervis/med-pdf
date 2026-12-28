@@ -1,0 +1,44 @@
+--- a/src/api/baseapi.cpp
++++ a/src/api/baseapi.cpp
+@@ -622,10 +622,12 @@
+   }
+ }
+ 
++/* MED-PDF: görüntü dosyadan değil bellekten alınır. */
++thread_local Pix *medpdf_image = nullptr;
+ int TessBaseAPI::SetImageFile(int exif, const float angle) {
+   if (InternalSetImage()) {
+     const char *filename1 = "/input";
+-    Pix *pix = pixRead(filename1);
++    Pix *pix = medpdf_image ? pixClone(medpdf_image) : nullptr;
+     if (pix == nullptr) {
+       tprintf("Image file %s cannot be read!\n", filename1);
+       return 1;
+--- a/src/ccutil/errcode.cpp
++++ a/src/ccutil/errcode.cpp
+@@ -23,6 +23,7 @@
+ #include <cstdlib>
+ #include <cstring>
+ 
++#include <stdexcept>
+ namespace tesseract {
+ 
+ constexpr ERRCODE BADERRACTION("Illegal error action");
+@@ -71,7 +72,7 @@
+   }
+ 
+   // %s is needed here so msg is printed correctly!
+-  fprintf(stderr, "%s", msg);
++
+ 
+   switch (action) {
+     case DBG:
+@@ -89,7 +90,7 @@
+       *reinterpret_cast<int *>(0) = 0;
+ #  endif
+ #endif
+-      abort();
++      throw std::runtime_error(msg); /* MED-PDF: süreç kapanmaz, hata çağırana döner. */
+     default:
+       BADERRACTION.error("error", ABORT);
+   }

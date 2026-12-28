@@ -7,9 +7,8 @@ import { newDocument } from '../src/engine/appearance'
 import { loadPdfium, PdfDocument } from '../src/engine/pdf-document'
 import { imagesToPdf, type Env } from '../src/worker/jobs'
 import { png } from '../src/worker/layout'
-import { formulas, type Dash, type Token } from '../src/worker/formula'
-import { ocr } from '../src/worker/ocr'
-import { readScan } from '../src/worker/scan-edit'
+import { native } from '../src/engine/native'
+import { ocr, readScan } from '../src/worker/tarama'
 
 let env: Env
 beforeAll(async () => { env = { m: await loadPdfium(readFileSync(createRequire(import.meta.url).resolve('@embedpdf/pdfium/pdfium.wasm'))), progress: () => undefined } })
@@ -145,21 +144,39 @@ test('çizgili tabloda başlık ve hücreler ayrı kutulardır; kaydedip açınc
   for (const x of [d, again, bare]) x.close()
 }, 60_000)
 
-test('formüller görüntü olarak kalır; çizgili tablo ve altı çizili başlık yine çevrilir', () => {
-  const t = (text: string, x: number, y: number, w: number, line: number, slant = 0.8, h = 10): Token => ({ text, line, slant, ink: { x, y, w, h } })
-  const run = (list: Token[], bars: Dash[] = [], walls: Dash[] = []): string[] => {
-    const zones = formulas(list, list.map((q) => q.ink), bars, walls)
-    return list.filter((q) => !zones.some((z) => q.ink.x + q.ink.w / 2 > z.x && q.ink.x + q.ink.w / 2 < z.x + z.w && q.ink.y + 5 > z.y && q.ink.y + 5 < z.y + z.h)).map((q) => q.text)
-  }
-  const prose = (y: number, line: number): Token[] => ['Saçılan', 'fotonun', 'enerjisi', 'aşağıda', 'verilmiştir'].map((s, i) => t(s, 20 + i * 60, y, 50, line))
-  const words = [...prose(20, 1), ...prose(110, 9)]
-  // μ_kompozit = a / b (5): numarası ve çevresindeki paragraf yazı kalır.
-  const equation = [t('E', 100, 60, 7, 2, 1.4), t('kompozit', 108, 67, 24, 2, 0.8, 6), t('=', 136, 63, 7, 2, 0.97, 5), t('hv', 160, 50, 12, 3, 1.4), t('mc', 160, 70, 12, 4, 1.4), t('(5)', 300, 60, 14, 2)]
-  expect(run([...words, ...equation], [{ at: 65, a: 156, b: 176 }])).toEqual([...words.map((w) => w.text), '(5)'])
-  expect(run([...words, t('I', 100, 60, 5, 2, 1.5), t('=', 110, 63, 7, 2, 0.97, 5), t('ab', 122, 60, 12, 2, 1.4)])).toEqual(words.map((w) => w.text))
-  // Birim tablosunda harfler diktir; tablo satırlarının arasındaki çizgi kesir çizgisi değildir.
-  const table = [t('1', 30, 50, 4, 2), t('m²', 40, 50, 14, 2), t('=', 60, 53, 7, 2, 0.97, 5), t('10⁴', 72, 50, 16, 2), t('A', 50, 70, 8, 3), t('12', 120, 70, 10, 3), t('B', 50, 90, 8, 4), t('15', 120, 90, 10, 4)]
-  expect(run([...words, ...table], [{ at: 85, a: 28, b: 150 }], [{ at: 28, a: 65, b: 105 }, { at: 100, a: 65, b: 105 }])).toEqual([...words, ...table].map((w) => w.text))
-  const title = [t('Deney', 100, 50, 34, 2), t('Sonuçları', 138, 50, 50, 2), t('Birinci', 110, 66, 34, 3), t('bölüm', 148, 66, 30, 3)]
-  expect(run([...words, ...title], [{ at: 61, a: 100, b: 188 }])).toEqual([...words, ...title].map((w) => w.text))
-})
+test('düşük çözünürlük: i ile ı karışmaz, dar koyu şeritteki açık yazı açık kalır', async () => {
+  const lines = ['Sınır şartı için iki bilinmeyenli denklem yazılır,', 'ısı iletimi katı cisimlerin içinde hızlı ilerler.', 'Birimi belirtilen değişkenler tabloda verilmiştir.']
+  const { text, after, d, k } = await convert(await scan(107, (p, put) => {
+    p.drawRectangle({ x: 0, y: H - 27, width: 200, height: 13, color: rgb(0.95, 0.2, 0.55) })
+    p.drawRectangle({ x: 0, y: H - 39, width: 200, height: 12, color: rgb(0.15, 0.16, 0.18) })
+    put('TEMEL KAVRAMLAR', 40, 37, 9.5, [1, 1, 1])
+    lines.forEach((t, i) => put(t, 40, 90 + i * 22, 11))
+  }))
+  const words = lines.join(' ').split(' ')
+  expect(words.filter((w) => !text.includes(w)).length, text).toBeLessThan(3)
+  for (const b of d.editPage(0).blocks) for (const r of b.lines.flatMap((l) => l.runs)) if (b.rect.y / k < 42) expect(Math.min(...r.style.color), r.text).toBeGreaterThan(150)
+  let bright = 0
+  for (let y = 58; y < 76; y++) for (let x = 80; x < 280; x++) if (after.data[(y * after.width + x) * 4] > 150) bright++
+  expect(bright).toBeGreaterThan(250)
+  d.close()
+}, 60_000)
+
+test('okuyucu bir parçada çökerse sayfa kaybolmaz, o parça atlanıp baştan okunur', async () => {
+  const src = await scan(150, (_, put) => { put('Ölçüm sonuçları aşağıda verilmiştir.', 30, 60, 12); put('Hız = 12,5 m/s ve K-7Qx = %38', 30, 90, 12); put('Isı akısı ile ısı iletimi ilişkilidir.', 30, 120, 12) })
+  native.taramaCokme(1)
+  const { text, d } = await convert(src); d.close()
+  expect(lacking(text, ['Ölçüm', 'sonuçları', 'verilmiştir', 'iletimi'])).toEqual([])
+}, 60_000)
+
+test('birlikte okunan sayfalar, tek tek okunanla aynıdır; olmayan sayfa hatayla biter', async () => {
+  const src = await scan(150, (_, put) => { put('Ölçüm sonuçları aşağıda verilmiştir.', 30, 60, 12); put('Alan 12 m² olarak bulundu.', 30, 90, 12) })
+  const d = PdfDocument.open(env.m, src)
+  for (let i = 0; i < 3; i++) await d.edit({ type: 'duplicate', pages: [0] } as never)
+  const many = d.save(false); const n = d.info().pages.length; d.close()
+  const pages = Array.from({ length: n }, (_, i) => i)
+  const [one] = await readScan(env, src, '', [0], 'tur+eng', 1)
+  const all = await readScan(env, many, '', pages, 'tur+eng', 4)
+  expect(all.map((p) => p.page)).toEqual(pages)
+  for (const p of all) expect(p.words).toEqual(one.words)
+  await expect(readScan(env, src, '', [99], 'eng', 1)).rejects.toThrow('Sayfa')
+}, 60_000)

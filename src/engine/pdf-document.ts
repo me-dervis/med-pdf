@@ -1,4 +1,5 @@
-import { init, type WrappedPdfiumModule } from '@embedpdf/pdfium'
+import type { WrappedPdfiumModule } from '@embedpdf/pdfium'
+import { copy, desk, drop, pdfium, take, view } from './native'
 import { layout, textOf } from '../worker/layout'
 import type { Attachment, Bitmap, DocInfo, EditPage, Edit, NoteItem, OutlineItem, PageLink, PageMarks, Properties, RawSignature, ReadBlock, Rect, SearchHit, TextLine, TextRun } from '../shared/types'
 import { readDetails, type FieldDetails } from './field-details'
@@ -32,22 +33,11 @@ const SAVE_FULL = 2
 const ANNOT_FILE_ATTACHMENT = 17
 const MAX_PIXELS = 40_000_000
 
-/** Bellek büyüyünce dizi yenilenir; bu yüzden her kullanımda modülden okunur. */
-const heap = (m: WrappedPdfiumModule): Uint8Array => (m.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8
-
 let starved = false
 /** PDFium bellek bulamadığı için mi durdu? */
 export const outOfMemory = (): boolean => starved
 
-let modulePromise: Promise<WrappedPdfiumModule> | undefined
-
-export function loadPdfium(wasm: Uint8Array): Promise<WrappedPdfiumModule> {
-  modulePromise ??= init({ wasmBinary: wasm.slice().buffer, printErr: (text: string) => { starved ||= /enlarge memory|grow the heap/.test(text); console.error(text) } } as never).then((m) => {
-    m.PDFiumExt_Init()
-    return m
-  })
-  return modulePromise
-}
+export function loadPdfium(_wasm?: Uint8Array): Promise<WrappedPdfiumModule> { return Promise.resolve(pdfium) }
 
 interface Letter { code: number; /** Yanlış okunan bir "i". */ fix: boolean; l: number; r: number; t: number; b: number; /** Öncesinde boşluk ya da satır sonu var. */ gap: boolean }
 /** Metnin her harfini sayfadaki yeriyle eşler; eşleşmeyen ya da soldan sağa gitmeyen satırda sonuç yoktur. */
@@ -125,21 +115,21 @@ export class PdfDocument {
   // --- bellek yardımcıları (annotations.ts de kullanır)
 
   private alloc(size: number): number {
-    const p = this.m.pdfium.wasmExports.malloc(Math.max(size, 1))
-    if (!p) throw new PdfError('FAILED', 'Bellek yetersiz.')
+    const p = take(Math.max(size, 1))
+    if (!p) { starved = true; throw new PdfError('FAILED', 'Bellek yetersiz.') }
     return p
   }
-  private free(p: number): void { this.m.pdfium.wasmExports.free(p) }
+  private free(p: number): void { drop(p) }
 
-  view(): DataView { return new DataView(heap(this.m).buffer) }
+  view(): DataView { return view }
 
   withMem<T>(size: number, fn: (p: number) => T): T {
     const p = this.alloc(size)
     try { return fn(p) } finally { this.free(p) }
   }
   /** Bellekten kopya. */
-  bytes(p: number, n: number): Uint8Array { return heap(this.m).slice(p, p + n) }
-  withBytes<T>(b: Uint8Array, fn: (p: number) => T): T { this.added += b.length; return this.withMem(b.length, (p) => { heap(this.m).set(b, p); return fn(p) }) }
+  bytes(p: number, n: number): Uint8Array { return copy(p, n) }
+  withBytes<T>(b: Uint8Array, fn: (p: number) => T): T { this.added += b.length; return this.withMem(b.length, (p) => { desk.set(b, p); return fn(p) }) }
   withUtf16<T>(s: string, fn: (p: number) => T): T {
     return this.withMem((s.length + 1) * 2, (p) => {
       const v = this.view()
@@ -154,7 +144,7 @@ export class PdfDocument {
     if (len <= 2) return ''
     return this.withMem(len, (p) => {
       call(p, len)
-      return new TextDecoder('utf-16le').decode(heap(this.m).slice(p, p + len - 2))
+      return new TextDecoder('utf-16le').decode(desk.slice(p, p + len - 2))
     })
   }
   withPage<T>(index: number, fn: (page: number) => T): T {
@@ -247,9 +237,8 @@ export class PdfDocument {
         this.m.FPDF_RenderPageBitmap(bmp, page, 0, 0, width, height, 0, flags)
         if (this.form && !bare) this.m.FPDF_FFLDraw(this.form, bmp, page, 0, 0, width, height, 0, flags)
         const start = this.m.FPDFBitmap_GetBuffer(bmp)
-        const all = heap(this.m)
-        if (fold === 2) return { width: w, height: h, data: halve(all.subarray(start, start + width * height * 4), w, h) }
-        const data = all.slice(start, start + width * height * 4)
+        const data = copy(start, width * height * 4)
+        if (fold === 2) return { width: w, height: h, data: halve(data, w, h) }
         if (lcd) for (let i = 3; i < data.length; i += 4) data[i] = 255
         return { width, height, data }
       } finally { this.m.FPDFBitmap_Destroy(bmp) }
@@ -295,7 +284,7 @@ export class PdfDocument {
         if (n <= 0) continue
         const text = mend(this.withMem((n + 1) * 2, (p) => {
           const got = this.m.FPDFText_GetBoundedText(tp, l, t, r, b, p, n + 1)
-          return new TextDecoder('utf-16le').decode(heap(this.m).slice(p, p + got * 2))
+          return new TextDecoder('utf-16le').decode(desk.slice(p, p + got * 2))
         }).replace(/[\0\r\n]+/g, ' '), own)
         if (text.trim()) runs.push({ ...rect, text, edges: this.m.FPDFPage_GetRotation(page) ? undefined : edges(text, own.map((c) => c.fix ? { ...c, code: 0x69 } : c), l, r) })
       }
@@ -490,7 +479,7 @@ export class PdfDocument {
 
   setFile(a: number, bytes: Uint8Array): boolean {
     return this.withMem(Math.max(1, bytes.length), (p) => {
-      heap(this.m).set(bytes, p)
+      desk.set(bytes, p)
       return this.m.FPDFAttachment_SetFile(a, this.doc, p, bytes.length)
     })
   }
@@ -525,7 +514,7 @@ export class PdfDocument {
       if (!size) return new Uint8Array()
       return this.withMem(size, (p) => {
         if (!this.m.FPDFAttachment_GetFile(a, p, size, lenPtr)) throw new PdfError('FAILED', 'Ek okunamadı.')
-        return heap(this.m).slice(p, p + size)
+        return desk.slice(p, p + size)
       })
     })
   }
@@ -533,7 +522,7 @@ export class PdfDocument {
   signatures(): RawSignature[] {
     const bytes = (call: (p: number, n: number) => number): Uint8Array => {
       const n = call(0, 0)
-      return n > 0 ? this.withMem(n, (p) => { call(p, n); return heap(this.m).slice(p, p + n) }) : new Uint8Array()
+      return n > 0 ? this.withMem(n, (p) => { call(p, n); return desk.slice(p, p + n) }) : new Uint8Array()
     }
     const ascii = (b: Uint8Array): string => Buffer.from(b).toString('latin1').replace(/\0+$/, '')
     return Array.from({ length: Math.max(0, this.m.FPDF_GetSignatureCount(this.doc)) }, (_, i) => {
@@ -640,7 +629,7 @@ export class PdfDocument {
   private stamp(page: number, r: Rect, png: Uint8Array): void {
     const obj = this.m.FPDFPageObj_NewImageObj(this.doc)
     const loaded = this.withMem(png.length, (p) => {
-      heap(this.m).set(png, p)
+      desk.set(png, p)
       return this.m.EPDFImageObj_SetPng(page, 0, obj, p, png.length)
     })
     if (!loaded) throw new PdfError('FAILED', 'İmza görüntüsü eklenemedi.')

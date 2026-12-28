@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Attachment, DocState, Edit, Layout, OpenResult, RecentFile, Rect, RecoveryItem, SearchHit, Settings, SignatureReport, SignRequest, UpdateState, Zoom } from '../shared/types'
 import { GuidePanel, LayerPanel, MeasureBar, MediaPanel, NO_PROOF, NO_TECH, ProofPanel, RulerButton, TechContext, type Tech } from './Technical'
 import { Home, type HomeView } from './Home'
@@ -117,6 +117,8 @@ export function App() {
   const queue = useRef<Promise<void>>(Promise.resolve())
   const shifting = useRef(0)
   const told = useRef(new Set<string>())
+  /** Üzerinde araç çalışan belgeler. */
+  const working = useRef(new Set<string>())
   const shiftedAt = useRef(new Map<string, number>())
   const put = useCallback((d: DocState) => {
     states.current.set(d.id, d)
@@ -244,6 +246,8 @@ export function App() {
   }, false)
   const close = (id: string): Promise<void> => run(async () => {
     await queue.current
+    // Araç, üzerinde çalıştığı belge kapanırsa yarıda kalır ve penceresi kilitlenir.
+    if (working.current.has(id)) { document.querySelector<HTMLElement>('.tool-form .actions button')?.focus(); say('Bu belgede bir iş sürüyor. Bitince ya da durdurunca kapatabilirsin.', true); return }
     if (id === active) await api.savePage(id, page)
     if (!await api.close(id)) return
     states.current.delete(id)
@@ -252,6 +256,8 @@ export function App() {
     const i = docs.findIndex((d) => d.id === id)
     const rest = docs.filter((d) => d.id !== id)
     setDocs(rest)
+    // Kapanan belge için açılmış araç penceresi başka belgeye uygulanmasın.
+    if (active === id) setTooling((t) => t?.step === 'form' && t.tool.free ? t : null)
     if (active === id) setActive(rest[Math.min(i, rest.length - 1)]?.id ?? null)
   })
   const toggleBar = (): void => { localStorage.setItem(BAR, bar ? 'gizli' : 'acik'); setBar(!bar); setMarking({ ...marking, tool: null }) }
@@ -295,13 +301,14 @@ export function App() {
   }
   /** Araç, belgenin bekleyen değişiklikleri bitince çalışır. Hata metni pencerede gösterilmek üzere döner. */
   const useTool = async (tool: ToolSpec, values: Values, at: number, rect?: Rect): Promise<string | null> => {
+    if (doc) working.current.add(doc.id)
     await queue.current
     setBusy(true)
     try {
       const r = await api.tool(tool.id, doc?.id ?? null, { values, page: at, rect })
       if (r) { setTooling(null); accepted(r) }
       return null
-    } catch (e) { return (e as Error).message } finally { setBusy(false) }
+    } catch (e) { return (e as Error).message } finally { setBusy(false); if (doc) working.current.delete(doc.id) }
   }
   const startTool = async (tool: ToolSpec, start: Values = {}, at = page): Promise<void> => {
     settle()
@@ -518,22 +525,13 @@ export function App() {
     }}>
       {mode !== 'present' && <header className="titlebar">
         <AppMenu list={menu} />
-        <span className="brand">MED-PDF</span>
+        <span className="brand">MED-PDF-RUST</span>
         <button className={doc ? 'home-tab' : 'home-tab on'} aria-current={!doc} aria-label="Başlangıç" title="Başlangıç" onClick={() => setActive(null)}><Icon name="home" /><span>Başlangıç</span></button>
-        <nav className="tabs" aria-label="Açık belgeler">
-          {docs.map((d) => (
-            <div key={d.id} className={d.id === active ? 'tab on' : 'tab'}>
-              <button className="tab-name" aria-current={d.id === active} title={d.path ?? d.name} onClick={() => setActive(d.id)}>
-                {d.dirty && <b aria-label="kaydedilmedi" />}{d.name}
-              </button>
-              <button className="tab-close" aria-label={`${d.name} belgesini kapat`} onClick={() => void close(d.id)}><Icon name="close" /></button>
-            </div>
-          ))}
-        </nav>
+        <Tabs docs={docs} active={active} onPick={setActive} onClose={(id) => void close(id)} />
         <button className="update-button theme-button" title="Temayı değiştir" aria-label={`Tema: ${THEME_NAMES[theme]}. Değiştir`} onClick={nextTheme}>
           <Icon name={theme} />{THEME_NAMES[theme]}
         </button>
-        <button className={update.phase === 'ready' ? 'update-button ready' : 'update-button'} onClick={() => setShowUpdate(true)}>
+        <button className={update.phase === 'ready' ? 'update-button ready' : update.phase === 'downloading' ? 'update-button' : 'update-button calm'} title="Sürüm ve güncelleme" onClick={() => setShowUpdate(true)}>
           <Icon name="update" />{update.phase === 'ready' ? `${update.version} hazır` : update.phase === 'downloading' ? `Yüzde ${update.percent}` : 'Güncelleme'}
         </button>
       </header>}
@@ -683,6 +681,27 @@ export function App() {
         onCheck={() => void run(async () => setUpdate(await api.checkUpdate()))}
         onInstall={() => void run(async () => { await api.installUpdate() })} />}
     </div>
+  )
+}
+
+/** Sekmeler sığmayınca yana kayar; etkin sekme her zaman görünür. */
+function Tabs({ docs, active, onPick, onClose }: { docs: DocState[]; active: string | null; onPick(id: string): void; onClose(id: string): void }) {
+  const nav = useRef<HTMLElement>(null)
+  // Yeni tarayıcıda scrollIntoView bir söz döndürür; etkiden dışarı verilmez.
+  const show = (): void => { void nav.current?.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
+  useLayoutEffect(show, [active, docs.length])
+  useEffect(() => { const ro = new ResizeObserver(show); ro.observe(nav.current!); return () => ro.disconnect() }, [])
+  return (
+    <nav ref={nav} className="tabs" aria-label="Açık belgeler" onWheel={(e) => { e.currentTarget.scrollLeft += e.deltaY }}>
+      {docs.map((d) => (
+        <div key={d.id} className={d.id === active ? 'tab on' : 'tab'}>
+          <button className="tab-name" aria-current={d.id === active} title={d.path ?? d.name} onClick={() => onPick(d.id)}>
+            {d.dirty && <b aria-label="kaydedilmedi" />}{d.name}
+          </button>
+          <button className="tab-close" aria-label={`${d.name} belgesini kapat`} onClick={() => onClose(d.id)}><Icon name="close" /></button>
+        </div>
+      ))}
+    </nav>
   )
 }
 

@@ -6,7 +6,7 @@ import { whiten } from '../src/engine/content'
 import { loadPdfium, PdfDocument } from '../src/engine/pdf-document'
 import { imagesToPdf, type Env } from '../src/worker/jobs'
 import { png } from '../src/worker/layout'
-import { ocr, textless } from '../src/worker/ocr'
+import { ocr, textless } from '../src/worker/tarama'
 import { overlay } from '../src/worker/overlay'
 import { degrees } from '@cantoo/pdf-lib'
 

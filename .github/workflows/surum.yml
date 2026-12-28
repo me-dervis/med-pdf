@@ -1,0 +1,70 @@
+# v1.0.0 gibi bir etiket gönderilince üç platformu derler ve taslak sürüm oluşturur; taslak elle yayımlanır.
+# `deneme/**` dallarında aynı işi yapar ama yayımlamaz: paket MED-PDF-RUST adıyla, asıl uygulamadan ayrı kurulur ve iş çıktısı olarak durur.
+name: Surum
+on:
+  push:
+    tags: ['v*']
+    branches: ['deneme/**']
+permissions:
+  contents: write
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { os: windows-latest, platform: win32-x64, target: x86_64-pc-windows-gnullvm }
+          - { os: macos-latest, platform: darwin-arm64, target: aarch64-apple-darwin }
+          - { os: macos-latest, platform: darwin-x64, target: x86_64-apple-darwin }
+          - { os: ubuntu-22.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_BUILD_TARGET: ${{ matrix.target }}
+      MEDPDF_AD: ${{ github.ref_type == 'tag' && 'MED-PDF' || 'MED-PDF-RUST' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with: { node-version: 24, cache: npm }
+      - run: npm ci
+      - run: rustup toolchain install 1.101.0 --profile minimal --target ${{ matrix.target }} && rustup default 1.101.0
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libwebkit2gtk-4.1-dev libgtk-3-dev librsvg2-dev patchelf ninja-build xvfb
+      - if: runner.os == 'macOS'
+        run: brew install ninja
+      - if: runner.os != 'macOS'
+        run: python3 -m pip install --user --break-system-packages ziglang==0.17.1 ninja || python -m pip install ziglang==0.17.1 ninja
+      - run: yerel/kur.sh ${{ matrix.platform }}
+      - run: |
+          echo "MEDPDF_ARA=$PWD/ara-${{ matrix.platform }}" >> "$GITHUB_ENV"
+          echo "MEDPDF_KITAPLIK=$PWD/ara-${{ matrix.platform }}/kitaplik" >> "$GITHUB_ENV"
+          echo "MEDPDF_ISLEMCI=${MATRIX##*-}" >> "$GITHUB_ENV"
+        env: { MATRIX: '${{ matrix.platform }}' }
+      - if: runner.os != 'macOS'
+        run: node uyg/betik/zig-baglayici.mjs >> "$GITHUB_ENV"
+      - run: npm run typecheck
+      - run: |
+          [ -z "${MEDPDF_MOTOR_BAGLAYICI:-}" ] || export CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER="$MEDPDF_MOTOR_BAGLAYICI"
+          cargo test --release --manifest-path uyg/Cargo.toml -p medpdf-motor -p medpdf-cekirdek --features medpdf-motor/sinama
+        if: matrix.platform != 'darwin-x64'
+      - run: node uyg/betik/paket.mjs
+        env: { GH_TOKEN: "${{ github.ref_type == 'tag' && secrets.GITHUB_TOKEN || '' }}" }
+      # Açılmayan paket yayına çıkmasın.
+      - if: runner.os == 'macOS'
+        run: |
+          app=$(ls -d dist/hazir-mac-*/$MEDPDF_AD.app); codesign --verify --deep --strict --verbose=2 "$app"
+          "$app/Contents/MacOS/$MEDPDF_AD" & pid=$!; sleep 20; screencapture -x ekran.png || true; kill -0 $pid && kill $pid
+      - if: runner.os == 'Linux'
+        run: |
+          sudo apt-get install -y imagemagick openbox >/dev/null
+          xvfb-run -a -s '-screen 0 1400x1000x24' bash -c 'openbox & dist/hazir-linux-x64/${MEDPDF_AD,,} & pid=$!; sleep 20; import -window root ekran.png || true; kill -0 $pid && kill $pid'
+      # Pencere testleri: paketteki motorla, testlere yanıt veren ayrı bir pencere derlemesiyle.
+      - name: Pencere testleri
+        run: |
+          [ "$RUNNER_OS" = Windows ] || npx playwright install --with-deps webkit
+          node uyg/betik/testler.mjs
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'test-${{ matrix.platform }}', path: '{test-results/**,ekran.png}' }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'paket-${{ matrix.platform }}', path: 'dist/MED-PDF*' }

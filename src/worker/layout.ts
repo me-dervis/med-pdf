@@ -41,13 +41,13 @@ export function takeBitmap(d: PdfDocument, bmp: number): { width: number; height
   try {
     const [width, height, stride, format, at] = [m.FPDFBitmap_GetWidth(bmp), m.FPDFBitmap_GetHeight(bmp), m.FPDFBitmap_GetStride(bmp), m.FPDFBitmap_GetFormat(bmp), m.FPDFBitmap_GetBuffer(bmp)]
     if (!width || !height || width * height > 60e6) return null
-    const src = d.view()
+    const src = d.bytes(at, stride * height)
     const data = new Uint8Array(width * height * 4)
     const n = [0, 1, 3, 4, 4, 4][format] ?? 4
     for (let y = 0, o = 0; y < height; y++) for (let x = 0; x < width; x++, o += 4) {
-      const p = at + y * stride + x * n
-      const [b, g, r] = n === 1 ? [src.getUint8(p), src.getUint8(p), src.getUint8(p)] : [src.getUint8(p), src.getUint8(p + 1), src.getUint8(p + 2)]
-      data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = format === 4 || format === 5 ? src.getUint8(p + 3) : 255
+      const p = y * stride + x * n
+      const [b, g, r] = n === 1 ? [src[p], src[p], src[p]] : [src[p], src[p + 1], src[p + 2]]
+      data[o] = r; data[o + 1] = g; data[o + 2] = b; data[o + 3] = format === 4 || format === 5 ? src[p + 3] : 255
     }
     return { width, height, data }
   } finally { m.FPDFBitmap_Destroy(bmp) }

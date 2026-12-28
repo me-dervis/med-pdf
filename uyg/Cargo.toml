@@ -1,0 +1,8 @@
+[workspace]
+members = ["pencere", "motor", "cekirdek"]
+resolver = "3"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+strip = true

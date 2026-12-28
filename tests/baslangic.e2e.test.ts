@@ -1,6 +1,6 @@
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { answers, app, button, drawn, file, launch, page, shots } from './harness'
+import { answers, host, button, drawn, file, launch, page, shots } from './harness'
 
 test('başlangıçta seçilen araç önce dosya ister, sonra başlar; yıldızlı araç kendi sayfasında durur', async () => {
   const src = await file('a.pdf', await makePdf({ pages: ['Bir', 'Iki'] }))
@@ -25,7 +25,7 @@ test('başlangıçta seçilen araç önce dosya ister, sonra başlar; yıldızl�
 
 test('pencere çerçevesi temaya uyar ve yeniden açılınca hatırlanır', async () => {
   await launch()
-  const back = () => app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].getBackgroundColor().toLowerCase())
+  const back = () => host<string>('back')
   await expect.poll(back).toBe('#25292a')
   await button(/^Tema:/).click()
   await expect.poll(back).toBe('#ffffff')

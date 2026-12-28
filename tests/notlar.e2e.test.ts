@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { PDFDocument, PDFName } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { answers, app, button, drawn, file, launch, page, shots } from './harness'
+import { answers, host, button, drawn, file, launch, page, shots } from './harness'
 
 const kinds = async (f: string): Promise<string[]> => {
   const p = (await PDFDocument.load(await readFile(f))).getPage(0)
@@ -108,7 +108,7 @@ test('form: art arda doldurulur, kaydetmeden önce son alan da belgeye geçer', 
   await answers({ box: 0 })
   await page.waitForTimeout(400)
   await box('ad').fill('Son değer')
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+  await host('close')
   await expect.poll(async () => (await PDFDocument.load(await readFile(f))).getForm().getTextField('ad').getText(), { timeout: 8000 }).toBe('Son değer')
 })
 

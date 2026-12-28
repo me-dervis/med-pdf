@@ -1,0 +1,82 @@
+//! macOS ve Linux: internet sayfasını ya da yerel HTML dosyasını PDF'e çevirme. Sayfa; oturumu, izinleri ve uygulamaya erişimi olmayan gizli bir pencerede açılır.
+use cekirdek::araclar::belge_disi::{self as adres, Yanit, fetch};
+use cekirdek::ileti::{Sonuc, hata};
+use cekirdek::pencere::{Hedef, WebSecenek};
+use std::path::{Path, PathBuf};
+use std::sync::mpsc::channel;
+use std::time::{Duration, Instant};
+use tauri::{AppHandle, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
+
+pub const SEMA: &str = "medpdf-web";
+/// Yerel sayfa bu kapıdan okunur: yanındaki resim ve biçimler gelir, betik çalışmaz, internete ve paylaşımlara çıkılamaz.
+pub fn file(u: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
+    let p = percent_encoding::percent_decode_str(u.path()).decode_utf8_lossy().into_owned();
+    let kind = match p.rsplit('.').next().unwrap_or("").to_ascii_lowercase().as_str() { "htm" | "html" | "xhtml" => "text/html", "css" => "text/css", "svg" => "image/svg+xml", "png" => "image/png", "jpg" | "jpeg" => "image/jpeg", "gif" => "image/gif", "webp" => "image/webp", "woff2" => "font/woff2", _ => "application/octet-stream" };
+    let b = tauri::http::Response::builder().header("content-security-policy", format!("default-src {SEMA}: data: blob: 'unsafe-inline'; script-src 'none'; connect-src 'none'; form-action 'none'"));
+    let path = Path::new(&p);
+    match path.is_absolute().then(|| std::fs::read(path).ok()).flatten() { Some(d) => b.header("content-type", kind).body(d), None => b.status(404).body(vec![]) }.unwrap()
+}
+fn value(w: &WebviewWindow, js: &str) -> String {
+    let (tx, rx) = channel();
+    let _ = w.eval_with_callback(js, move |s| { let _ = tx.send(s); });
+    rx.recv_timeout(Duration::from_secs(10)).unwrap_or_default()
+}
+pub struct Kagit { pub w: f64, pub h: f64, pub landscape: bool, pub background: bool }
+pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindow, &Path, Kagit) -> Sonuc<()>) -> Sonuc<Vec<u8>> {
+    let local = matches!(t, Hedef::Dosya(_));
+    let url = match t {
+        Hedef::Adres(u) => WebviewUrl::External(Url::parse(u).map_err(|_| adres::GENEL)?),
+        Hedef::Dosya(p) => { let u = Url::from_file_path(p).map_err(|_| "Dosya bulunamadı. Taşınmış ya da silinmiş olabilir.")?; WebviewUrl::CustomProtocol(Url::parse(&format!("{SEMA}://localhost{}", u.path())).unwrap()) }
+    };
+    // Sistemin web görünümü açılamayan sayfanın nedenini söylemez, PDF'i de vermez; adrese ayrıca bakılır.
+    let probe = match t { Hedef::Adres(u) => { let (u, (tx, rx)) = (u.clone(), channel()); std::thread::spawn(move || tx.send(fetch(&u))); Some(rx) } _ => None };
+    let (tx, rx) = channel();
+    #[cfg(target_os = "linux")]
+    let failed = tx.clone();
+    let mut b = WebviewWindowBuilder::new(h, format!("web-{}", cekirdek::dosya::uuid()), url).visible(false).focused(false).inner_size(1100.0, 1500.0).incognito(true)
+        .on_navigation(move |u| if local { u.scheme() == SEMA } else { matches!(u.scheme(), "http" | "https" | "about" | "data" | "blob") }).on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny).on_download(|_, _| false)
+        .on_page_load(move |_, p| if p.event() == tauri::webview::PageLoadEvent::Finished { let _ = tx.send(true); });
+    if local { b = b.disable_javascript() }
+    let w = b.build().map_err(|_| "Sayfa PDF’e çevrilemedi.")?;
+    #[cfg(target_os = "linux")]
+    crate::linux::watch(&w, failed);
+    let out: PathBuf = crate::app().ort.gecici.join(format!("medpdf-web-{}.pdf", cekirdek::dosya::uuid()));
+    let r = (|| {
+        let (mut end, mut found) = (Instant::now() + Duration::from_secs(45), None);
+        loop {
+            if found.is_none() && let Some(r) = probe.as_ref().and_then(|p| p.try_recv().ok()) {
+                if let Ok(Yanit::Pdf(b)) = r { return Ok(b) }
+                // Ara sunucu gereken ağlarda sayfa yine de açılabilir; kısa süre daha beklenir.
+                if r.is_err() { end = end.min(Instant::now() + Duration::from_secs(10)) }
+                found = Some(r);
+            }
+            match rx.recv_timeout(Duration::from_millis(100)) {
+                Ok(true) => break,
+                Ok(false) => return Err(found.or_else(|| probe.as_ref()?.recv_timeout(Duration::from_secs(10)).ok()).and_then(Result::err).unwrap_or_else(|| adres::GENEL.into())),
+                Err(_) if Instant::now() < end => {}
+                Err(_) => return Err(found.and_then(Result::err).unwrap_or_else(|| "Sayfa 45 saniyede açılmadı. Biraz sonra yeniden dene.".into()))
+            }
+        }
+        if let Some(p) = &probe && value(&w, "document.contentType").contains("application/pdf") {
+            return match found.map_or_else(|| p.recv_timeout(Duration::from_secs(180)).unwrap_or_else(|_| hata(adres::SURE)), |r| r)? { Yanit::Pdf(b) => Ok(b), _ => hata("Bu adresteki PDF indirilemedi. Tarayıcınla indirip MED-PDF’te aç.") }
+        }
+        let mut tall = 0.0;
+        if !local {
+            // Aşağı indikçe yüklenen resimler de gelsin.
+            let _ = w.eval("window.__bitti=0;(async()=>{const e=Date.now()+6000;for(let y=0;y<document.documentElement.scrollHeight&&Date.now()<e;y+=900){scrollTo(0,y);await new Promise(r=>setTimeout(r,90))}scrollTo(0,0);window.__bitti=1})()");
+            let end = Instant::now() + Duration::from_secs(9);
+            while value(&w, "window.__bitti") != "1" && Instant::now() < end { std::thread::sleep(Duration::from_millis(100)) }
+            std::thread::sleep(Duration::from_millis(500));
+            let found = found.or_else(|| probe.as_ref()?.try_recv().ok());
+            if let Some(Ok(Yanit::Bos(code))) = found && value(&w, "document.body?document.body.childElementCount+document.body.innerText.trim().length:0") == "0" { return hata(adres::empty_page(code)) }
+            // Alçak pencerede ölçülür; kısa sayfanın altında boşluk kalmaz.
+            if o.whole { let _ = w.set_size(tauri::LogicalSize::new(1100.0, 100.0)); std::thread::sleep(Duration::from_millis(300)); tall = value(&w, "document.documentElement.scrollHeight").parse().unwrap_or(0.0) }
+        }
+        let (pw, ph) = if tall > 0.0 { (11.46, f64::min(200.0, tall / 96.0 + 1.0)) } else { (8.27, 11.69) };
+        write(&w, &out, Kagit { w: pw * 72.0, h: ph * 72.0, landscape: o.landscape, background: o.background })?;
+        std::fs::read(&out).ok().filter(|b| b.starts_with(b"%PDF")).ok_or_else(|| "Sayfa PDF’e çevrilemedi.".into())
+    })();
+    let _ = w.destroy();
+    let _ = std::fs::remove_file(out);
+    r
+}

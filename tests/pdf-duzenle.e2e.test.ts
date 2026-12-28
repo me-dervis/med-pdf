@@ -3,11 +3,13 @@ import { newDocument } from '../src/engine/appearance'
 import { loadPdfium, PdfDocument } from '../src/engine/pdf-document'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { modelOf, plainText } from '../src/shared/edit-model'
+import { beginText, endText, popGraphicsState, pushGraphicsState, setFontAndSize, setTextMatrix, showText } from '@cantoo/pdf-lib'
+import { modelOf, outLines, plainText } from '../src/shared/edit-model'
+import type { EditBlock, EditPage, Rect } from '../src/shared/types'
 import { imagesToPdf } from '../src/worker/jobs'
 import { png } from '../src/worker/layout'
 import { PNG } from './fixtures'
-import { answers, button, drawn, file, launch, page, shots } from './harness'
+import { answers, button, drawn, file, launch, openDoc, page, shots, tool, values } from './harness'
 
 const engine = async (): Promise<Awaited<ReturnType<typeof loadPdfium>>> => loadPdfium(await readFile(createRequire(import.meta.url).resolve('@embedpdf/pdfium/pdfium.wasm')))
 async function letter(): Promise<Uint8Array> {
@@ -58,6 +60,9 @@ test('PDF Düzenle: yazıyı yerinde değiştirir, biçimler, geri alır, metin 
   await pad.waitFor()
   await page.keyboard.type('Yeni eklenen not')
   await page.keyboard.press('Escape')
+  // Yeni kutu seçili gelir; ikinci Esc seçimi bırakır.
+  await page.locator('.edit-frame').waitFor()
+  await page.keyboard.press('Escape')
   await pad.waitFor({ state: 'detached' })
   await ready()
   // Resmi oklarla taşı.
@@ -85,6 +90,47 @@ test('PDF Düzenle: yazıyı yerinde değiştirir, biçimler, geri alır, metin 
   await page.screenshot({ path: `${shots}/duzenle-acik.png` })
   await button('Bitti', true).click()
   await page.locator('.edit-layer').first().waitFor({ state: 'detached' })
+}, 60_000)
+
+test('yeni yazı büyük kutunun altında kalmaz: seçili gelir, sonra da tıklanıp silinebilir', async () => {
+  const { doc, font } = await newDocument(false)
+  const p = doc.addPage([595, 842])
+  p.drawImage(await doc.embedPng(PNG), { x: 70, y: 400, width: 420, height: 350 })
+  p.drawText('Resmin altındaki yazı', { x: 70, y: 300, size: 12, font })
+  await launch(await file('ust.pdf', await doc.save()))
+  await drawn(0)
+  await answers({})
+  await button('PDF Düzenle').click()
+  await ready()
+  const pad = page.getByRole('textbox', { name: 'Yazıyı düzenle' })
+  const fresh = page.getByRole('button', { name: 'Metin: Üstteki yazı' })
+  const sheet = (await page.locator('[data-page="0"]').boundingBox())!
+  const add = async (): Promise<void> => {
+    await page.getByRole('button', { name: 'Metin', exact: true }).click()
+    await page.mouse.click(sheet.x + sheet.width * 0.4, sheet.y + sheet.height * 0.25)
+    await pad.waitFor()
+    await page.keyboard.type('Üstteki yazı')
+  }
+  await add()
+  await page.keyboard.press('Escape')
+  await page.locator('.edit-frame').waitFor()
+  await expect.poll(() => pad.textContent()).toBe('Üstteki yazı')
+  await ready()
+  await page.screenshot({ path: `${shots}/yeni-yazi-secili.png` })
+  await page.keyboard.press('Escape')
+  await fresh.click()
+  await button('Kutuyu sil').click()
+  await fresh.waitFor({ state: 'detached' })
+  await expect.poll(() => page.locator('.edit-box').count()).toBe(2)
+  await ready()
+  // Boş yere tıklanarak bitirilince seçim geri gelmez ama kutu yine üstte durur.
+  await add()
+  await page.mouse.click(sheet.x + sheet.width * 0.5, sheet.y + sheet.height * 0.9)
+  await fresh.waitFor()
+  await ready()
+  expect(await pad.count()).toBe(0)
+  await fresh.click()
+  await pad.waitFor()
 }, 60_000)
 
 test('tablo hücresi tek başına düzenlenir, geri alınır; öteki hücreler değişmez', async () => {
@@ -156,3 +202,71 @@ test('taranmış belge tek düğmeyle düzenlenebilir olur', async () => {
   await save()
   expect((await texts(f)).join(' ')).toContain('Ödeme gecikirse sözleşmedeki hükümler')
 }, 80_000)
+
+const api = <T = unknown>(k: string, ...a: unknown[]): Promise<T> => page.evaluate(([k, a]) => (window as never as { medpdf: Record<string, (...a: unknown[]) => unknown> }).medpdf[k as string](...a as unknown[]), [k, a] as const) as Promise<T>
+const words = async (id: string): Promise<string> => (await api<{ text: string }[]>('text', id, 0)).map((x) => x.text).join(' ')
+const blocks = async (id: string): Promise<EditBlock[]> => (await api<EditPage>('editPage', id, 0)).blocks
+/** Verilen alandaki koyu nokta sayısı. */
+const dark = (id: string, r: Rect): Promise<number> => page.evaluate(async ([id, r]) => {
+  const b = await (window as never as { medpdf: { render(d: string, n: number, s: number): Promise<{ width: number; data: ArrayLike<number> }> } }).medpdf.render(id, 0, 1)
+  let n = 0
+  for (let y = Math.floor(r.y); y < r.y + r.h; y++) for (let x = Math.floor(r.x); x < r.x + r.w; x++) if (b.data[(y * b.width + x) * 4] < 140) n++
+  return n
+}, [id, r] as const)
+
+test('sayfayı kaplayan grupta yalnızca tıklanan nesne silinir ve taşınır; kutu da taşınır', async () => {
+  const { doc: inner, font } = await newDocument(false)
+  const q = inner.addPage([595, 842])
+  ;['Birinci', 'Ikinci', 'Ucuncu'].forEach((t, i) => q.drawText(t, { x: 70, y: 700 - 100 * i, size: 20, font }))
+  const { doc } = await newDocument(false)
+  const [whole] = await doc.embedPdf(await inner.save())
+  doc.addPage([595, 842]).drawPage(whole)
+  await launch()
+  const id = await openDoc(await file('grup.pdf', await doc.save()))
+  const at = (y: number): Rect => ({ x: 60, y, w: 120, h: 30 })
+  await tool('removeObject', id, values('removeObject', { only: 'any' }), { x: 90, y: 137, w: 0, h: 0 })
+  expect([await dark(id, at(120)), await words(id)]).toEqual([0, expect.stringMatching(/Ikinci.*Ucuncu/)])
+  await tool('moveObject', id, values('moveObject', { dx: 70 }), { x: 90, y: 237, w: 0, h: 0 })
+  expect(await dark(id, at(220))).toBe(0)
+  expect(await dark(id, { ...at(220), x: 260 })).toBeGreaterThan(50)
+  expect(await dark(id, at(320))).toBeGreaterThan(50)
+  const b = (await blocks(id)).find((b) => plainText(modelOf(b)) === 'Ucuncu')!
+  await api('edit', id, { type: 'block', page: 0, block: b.index, guard: b.guard, change: { do: 'move', dx: 0, dy: 100 } })
+  expect([await dark(id, at(320)), (await words(id)).split(/\s+/).filter(Boolean).sort()]).toEqual([0, ['Ikinci', 'Ucuncu']])
+  expect(await dark(id, at(420))).toBeGreaterThan(50)
+}, 60_000)
+
+test('iki kez çizilmiş kalın yazının iki kopyası birlikte değişir; eksi boylu yazı düz kalır', async () => {
+  const { doc, font } = await newDocument(false)
+  const p = doc.addPage([595, 842])
+  for (const d of [0, 0.4]) p.drawText('Toplam bedel', { x: 70 + d, y: 700, size: 20, font })
+  p.pushOperators(pushGraphicsState(), beginText(), setFontAndSize(p.node.newFontDictionary('F', font.ref), -12), setTextMatrix(-1, 0, 0, -1, 70, 500), showText(font.encodeText('Eksi boylu')), endText(), popGraphicsState())
+  await launch()
+  const id = await openDoc(await file('kalin.pdf', await doc.save()))
+  const b = (await blocks(id)).find((b) => plainText(modelOf(b)).includes('Toplam'))!
+  const m = modelOf(b), s = m.paras[0].chars[0].s
+  m.paras[0].chars = [...'Yeni'].map((c) => ({ c, s }))
+  await api('edit', id, { type: 'block', page: 0, block: b.index, guard: b.guard, change: { do: 'text', lines: outLines(b, m), align: b.align, spread: 1 } })
+  expect(await words(id)).not.toMatch(/Toplam|bedel/)
+  expect(await dark(id, { x: 125, y: 120, w: 120, h: 30 })).toBe(0)
+  const l = (await blocks(id)).find((b) => plainText(modelOf(b)).includes('Eksi'))!
+  const [x, y] = [l.rect.x + l.rect.w / 2, l.rect.y + l.rect.h / 2]
+  await tool('editText', id, values('editText', { text: 'Düz yazı' }), { x, y, w: 0, h: 0 })
+  const now = (await blocks(id)).find((b) => plainText(modelOf(b)).includes('Düz'))!
+  expect([now.angle, Math.round(now.rect.x)]).toEqual([0, 70])
+}, 60_000)
+
+test('“Durdur” değişiklik belgeye işlenirken de çalışır; belge değişmez ve düzenlenmeye devam eder', async () => {
+  const { doc, font } = await newDocument(false)
+  for (let i = 0; i < 1200; i++) doc.addPage([595, 842]).drawText(`Sayfa ${i + 1}`, { x: 70, y: 700, size: 20, font })
+  await launch()
+  const id = await openDoc(await file('uzun.pdf', await doc.save()))
+  await words(id)
+  const run = tool('headfoot', id, values('headfoot', { text: 'ALTBILGI' })).then(() => 'bitti', (e: Error) => e.message)
+  await page.waitForTimeout(700)
+  await api('cancelTool')
+  expect(await run).toContain('İşlem durduruldu')
+  expect((await words(id)).trim()).toBe('Sayfa 1')
+  await tool('headfoot', id, values('headfoot', { text: 'ALTBILGI', pages: '1' }))
+  expect(await words(id)).toMatch(/ALTBILGI/)
+}, 60_000)

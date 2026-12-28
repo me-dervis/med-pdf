@@ -13,13 +13,12 @@ import { preflight, toPdfA } from './standards'
 import { drawing, setLayers } from './drawing'
 import { addField, removeField } from './forms'
 import { searchFolder } from './folder-search'
-import { textless } from './ocr'
-import { commonFont, scannedPages } from './scan-edit'
-import { scanCut, scanDraw, scanLift, scanOcr, scanOpen } from './scan-session'
+import type { Reply } from './okunan'
+import { scannedPages, scanOpen, scanRun, textless } from './tarama'
 import { embed, overlay } from './overlay'
 
 export type Progress = (text: string, percent: number) => void
-export interface Env { m: WrappedPdfiumModule; progress: Progress }
+export interface Env { m: WrappedPdfiumModule; progress: Progress; /** Okunan sayfayı bekletmeden yollar. */ reply?(r: Reply): void }
 export interface Source { name: string; bytes: Uint8Array; password?: string }
 type Job = (env: Env, ...args: never[]) => unknown
 
@@ -205,7 +204,7 @@ export const info = (env: Env, bytes: Uint8Array, password: string): unknown => 
 
 export const JOBS: Record<string, Job> = {
   overlay: (_: Env, ...a: Parameters<typeof overlay>) => overlay(...a),
-  imagesToPdf, textToPdf, merge, split, splitBySize, nup, sanitize, edits, info, exportText, exportImages, extractImages, textless, scannedPages, commonFont: (_: Env, pages: Parameters<typeof commonFont>[0]) => commonFont(pages), scanOpen, scanCut, scanOcr, scanLift, scanDraw,
+  imagesToPdf, textToPdf, merge, split, splitBySize, nup, sanitize, edits, info, exportText, exportImages, extractImages, textless, scannedPages, scanOpen, scanRun,
   exportNotes, importNotes, exportForm, readForm, formValues, searchFolder, addField, removeField, drawing, setLayers, compare, preflight, toPdfA, media, scripts, xfa, dests, addDest,
   loosen, resize, onePage, booklet, layerFrom, wash, blankPages, dropSignatures, dropImages, dropNotes, unlockForm, repair, headline, splitPhotos, fullInfo
 } as Record<string, Job>

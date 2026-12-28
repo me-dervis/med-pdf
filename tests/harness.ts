@@ -1,43 +1,108 @@
-import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
+import { readFile, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { _electron, type ElectronApplication, type Page } from 'playwright'
+import { type ChildProcess, spawn } from 'node:child_process'
+import { createServer, type Server } from 'node:net'
+import { type Browser, type BrowserContext, chromium, type Page, webkit } from 'playwright'
 import { afterEach, beforeEach } from 'vitest'
 import { defaults, TOOLS, type ToolResult, type Values } from '../src/shared/tools'
 
 export const shots = 'test-results'
 export let dir: string
-export let app: ElectronApplication
 export let page: Page
+let browser: Browser | null = null, proc: ChildProcess | null = null, asker: Server | null = null
+/** Sorulan sorular ve açılan dosyalar; yanıtları `answers` ile önceden verilir. */
+export let asked: { kind: string; args: Record<string, unknown> }[] = []
+type Reply = { save?: string; open?: string; box?: number | ((n: number) => number) }
+let reply: Reply = {}, boxes = 0
+
+/** Mac ve Linux'ta uygulamanın kendi web görünümüne test aracı bağlanamaz: arayüz Playwright'ın WebKit'inde, geri kalan her şey uygulamanın kendi sürecinde çalışır (uyg/pencere/src/deneme.rs). */
+export const BRIDGE = process.platform !== 'win32' || !!process.env.MEDPDF_KOPRU
+let context: BrowserContext | null = null
+/** Aynı dosyadaki açılışlar aynı noktayı kullanır; tarayıcı deposu adrese bağlıdır. */
+let port = '0'
+const REL = 'MED-PDF-DENEME/kaynak/hedef-pencere/x86_64-pc-windows-gnullvm/release'
+/** MEDPDF_EXE: `sinama` özelliğiyle derlenmiş pencere; motoru ve kitaplığı ortam değişkeniyle verilir. */
+const EXE = process.env.MEDPDF_EXE ?? join(process.cwd(), '..', REL, 'med-pdf.exe')
 
 export async function launch(...files: string[]): Promise<void> {
-  // MEDPDF_EXE: kurulumla gelen gerçek program (MEDPDF_DENEME=1 ile paketlenmiş olmalı).
-  // Paketlenmiş programda test kipi kapalıdır; gerçek kullanıcı klasörüne dokunmasın diye profil burada verilir.
-  const exe = process.env.MEDPDF_EXE
-  app = await _electron.launch({ ...(exe && { executablePath: exe }), args: exe ? [`--user-data-dir=${join(dir, 'user')}`, ...files] : [process.env.MEDPDF_APP ?? '.', ...files], env: { ...process.env, MEDPDF_TEST_DIR: join(dir, 'user') } as Record<string, string> })
-  mainPid = await app.evaluate(() => process.pid)
-  page = await app.firstWindow()
+  asked = []; reply = {}; boxes = 0
+  asker = createServer((c) => {
+    let text = ''
+    c.on('error', () => {})
+    c.on('data', (d) => {
+      text += d
+      if (!text.includes('\n')) return
+      const q = JSON.parse(text) as (typeof asked)[number]
+      asked.push(q)
+      const a = q.kind === 'box' ? typeof reply.box === 'function' ? reply.box(++boxes) : reply.box ?? 0 : q.kind === 'save' ? [reply.save].filter(Boolean) : q.kind === 'open' ? [reply.open].filter(Boolean) : q.kind === 'clipboard' ? '' : true
+      c.end(`${JSON.stringify(a)}\n`)
+    })
+  }).listen(0, '127.0.0.1')
+  await new Promise((r) => asker!.once('listening', r))
+  const errors: string[] = []
+  const start = (env: Record<string, string>): void => {
+    proc = spawn(EXE, files, { env: { ...process.env, MEDPDF_TEST_DIR: join(dir, 'user'), MEDPDF_TEST_SORU: String((asker!.address() as { port: number }).port), ...env }, stdio: ['ignore', 'ignore', 'pipe'] })
+    proc.stderr!.on('data', (d) => errors.push(String(d)))
+  }
+  const waiting = async (i: number): Promise<void> => {
+    if (i > 150 || proc!.exitCode !== null || proc!.signalCode) throw new Error(`Pencere açılmadı (${proc!.exitCode ?? proc!.signalCode}): ${errors.join('')}`)
+    await new Promise((r) => setTimeout(r, 100))
+  }
+  if (BRIDGE) {
+    const told = join(dir, 'kopru.txt')
+    await rm(told, { force: true })
+    start({ MEDPDF_TEST_KOPRU: told, MEDPDF_TEST_YUZ: '1', MEDPDF_TEST_PORT: port })
+    for (let i = 0; ; i++) { port = await readFile(told, 'utf8').catch(() => '') || port; if (port !== '0' && await fetch(`http://127.0.0.1:${port}/betik`).then((r) => r.ok, () => false)) break; await waiting(i) }
+    const root = `http://127.0.0.1:${port}`
+    context = await webkit.launchPersistentContext(join(dir, 'user', 'test-tarayici'), { viewport: { width: 1280, height: 860 }, locale: 'tr-TR' })
+    await context.addInitScript(`if (window.top === window && location.origin === ${JSON.stringify(root)}) {
+      window.__TAURI_INTERNALS__ = { invoke: async (c, body, o) => (await fetch('/cagir', { method: 'POST', body, headers: o.headers })).arrayBuffer() };
+      ${await (await fetch(`${root}/betik`)).text()}
+      new EventSource('/olay').onmessage = (e) => { const [k, v] = JSON.parse(e.data); k === 'deneme:blur' ? document.activeElement?.blur() : window.__medpdfOlay(k, v) }
+    }`)
+    page = context.pages()[0] ?? await context.newPage()
+    // Playwright'ın WebKit'i bırakma olayını, son kaydırma daha ekrana işlenmeden gönderir; elle bu kadar hızlı bırakılmaz.
+    const up = page.mouse.up.bind(page.mouse)
+    page.mouse.up = async (o) => { await page.waitForTimeout(30); await up(o) }
+    await page.goto(root)
+  } else {
+    // Boş noktayı WebView2 seçer ve bu dosyaya yazar; önceden seçilen nokta aynı anda koşan başka bir teste gidebilir.
+    const chosen = join(dir, 'user', 'webview', 'EBWebView', 'DevToolsActivePort')
+    await rm(chosen, { force: true })
+    start({ MEDPDF_TEST_PORT: '0' })
+    for (let i = 0; ; i++) {
+      try { browser = await chromium.connectOverCDP(`http://127.0.0.1:${(await readFile(chosen, 'utf8')).split('\n')[0].trim()}`); if (browser.contexts()[0]?.pages().length) break; await browser.close() } catch { /* henüz açılmadı */ }
+      await waiting(i)
+    }
+    page = browser.contexts()[0].pages()[0]
+  }
   page.setDefaultTimeout(8000)
+  await page.locator('.app').waitFor()
   // Testler sayfa listesiyle çalışır; yan panel varsayılan olarak araçlarla açılır.
   await page.evaluate(() => { localStorage.setItem('medpdf-yan-panel', 'pages'); [...document.querySelectorAll<HTMLElement>('.sidebar [role=tab]')].find((t) => t.textContent === 'Sayfalar')?.click() })
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].showInactive())
 }
-let mainPid = 0
 const alive = (pid: number): boolean => { try { process.kill(pid, 0); return true } catch { return false } }
-/** Elektrik kesintisi gibi: `app.process()` Windows'ta sarmalayıcıyı verdiği için gerçek ana süreç öldürülür. */
+/** Elektrik kesintisi gibi: ana süreç bir anda öldürülür. */
 export async function killApp(): Promise<void> {
-  if (!mainPid) return
-  if (alive(mainPid)) process.kill(mainPid, 'SIGKILL')
-  for (let i = 0; i < 100 && alive(mainPid); i++) await new Promise((r) => setTimeout(r, 50))
-  if (alive(mainPid)) throw new Error('Uygulama süreci kapanmadı')
-  mainPid = 0
+  const pid = proc?.pid
+  if (pid) {
+    if (alive(pid)) process.kill(pid, 'SIGKILL')
+    for (let i = 0; i < 100 && alive(pid); i++) await new Promise((r) => setTimeout(r, 50))
+    if (alive(pid)) throw new Error('Uygulama süreci kapanmadı')
+  }
+  proc = null
+  await browser?.close().catch(() => {})
+  browser = null
+  await context?.close().catch(() => {})
+  context = null
+  asker?.close()
 }
+/** Pencerenin test tutamağı (uyg/pencere/src/deneme.rs). */
+export const host = <T = unknown>(op: string, ...args: unknown[]): Promise<T> => page.evaluate(([op, args]) => (window as never as { __medpdfCagir(c: string, ...a: unknown[]): Promise<unknown> }).__medpdfCagir(`deneme:${op}`, ...args as unknown[]), [op, args] as const) as Promise<T>
+export const pages = (): Page[] => (context ? [context] : browser!.contexts()).flatMap((c) => c.pages())
 /** Yerel pencereler otomatik testte açılamaz; yanıtları önceden verilir. */
-export const answers = (o: { save?: string; open?: string; box?: number }): Promise<void> => app.evaluate(({ dialog }, a) => {
-  dialog.showSaveDialog = (async () => ({ canceled: !a.save, filePath: a.save })) as never
-  dialog.showOpenDialog = (async () => ({ canceled: !a.open, filePaths: a.open ? [a.open] : [] })) as never
-  dialog.showMessageBox = (async () => ({ response: a.box ?? 0 })) as never
-}, o)
+export const answers = async (o: Reply): Promise<void> => { reply = o; boxes = 0 }
 export const file = async (name: string, bytes: Uint8Array): Promise<string> => { const p = join(dir, name); await writeFile(p, bytes); return p }
 export const button = (name: string | RegExp, exact = false) => page.getByRole('button', { name, exact })
 export const drawn = (n: number): Promise<unknown> => page.waitForFunction((i) => {

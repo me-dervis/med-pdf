@@ -1,11 +1,10 @@
 import { utilityProcess, type UtilityProcess } from 'electron'
-import { createRequire } from 'node:module'
 import { join } from 'node:path'
 import { EXIT_MEMORY } from '../shared/engine-wire'
 import type { Edit } from '../shared/types'
+import { Motor } from '../shared/motor'
 import { logEngine } from './engine-log'
 
-export const wasmPath = createRequire(import.meta.url).resolve('@embedpdf/pdfium/pdfium.wasm').replace('app.asar' + '\\', 'app.asar.unpacked\\').replace('app.asar/', 'app.asar.unpacked/')
 const TIMEOUT_MS = 60_000
 /** Bu süre boyunca kullanılmayan belgenin süreci bırakılır; belge ana süreçte durduğu için ilk istekte yeniden açılır. */
 const IDLE_MS = 5 * 60_000
@@ -27,7 +26,9 @@ interface Job { op: string; args: unknown[]; ms: number; timer?: NodeJS.Timeout;
 function timeFor(op: string, args: unknown[]): number {
   if (op !== 'apply') return TIMEOUT_MS
   const e = args[0] as Edit
-  if (['shrink', 'redact', 'many', 'overlay'].includes(e.type)) return TIMEOUT_MS * 15
+  // Her sayfanın yazılışı belge büyüdükçe uzar; uzun taramada saatler süren okuma, son adımda sınıra takılıp boşa gitmesin.
+  if (e.type === 'many') return Math.max(TIMEOUT_MS * 15, e.edits.length * 5_000)
+  if (['shrink', 'redact', 'overlay'].includes(e.type)) return TIMEOUT_MS * 15
   return TIMEOUT_MS + ('pages' in e && Array.isArray(e.pages) ? e.pages.length * 5_000 : 0)
 }
 
@@ -62,7 +63,9 @@ export class EngineClient {
 
   private start(): void {
     clearTimeout(this.idle)
-    const child = utilityProcess.fork(join(import.meta.dirname, 'engine.js'), [wasmPath], { serviceName: 'MED-PDF belge', stdio: 'inherit' })
+    // Rust motorunun yolu verildiyse belge onunla açılır.
+    const [exe, lib] = process.env.MEDPDF_MOTOR?.split('|') ?? []
+    const child = exe ? new Motor(exe, ['belge', lib]) as unknown as UtilityProcess : utilityProcess.fork(join(import.meta.dirname, 'engine.js'), [], { serviceName: 'MED-PDF belge', stdio: 'inherit' })
     this.child = child
     this.ready = this.used = false
     child.on('message', (msg: { id: number; result?: unknown; error?: { code: string; message: string } }) => {

@@ -1,0 +1,200 @@
+//! Güncelleme: GitHub'daki son sürümün dosya listesi (`latest*.yml`) okunur, bu bilgisayarın kurulum dosyası indirilir, özeti denetlenir ve kullanıcı isteyince çalıştırılır.
+use crate::ileti::{Sonuc, hata};
+use crate::surec::Ortam;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde_json::{Value, json};
+use sha2::{Digest, Sha512};
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+/// Linux dışında sistemin kendi güvenli bağlantısı kullanılır.
+#[cfg(not(target_os = "linux"))]
+const TLS: ureq::tls::TlsProvider = ureq::tls::TlsProvider::NativeTls;
+#[cfg(target_os = "linux")]
+const TLS: ureq::tls::TlsProvider = ureq::tls::TlsProvider::Rustls;
+
+const EVERY: Duration = Duration::from_secs(6 * 3600);
+#[derive(Debug, PartialEq, Clone)]
+pub struct Dosya { pub url: String, pub sha512: String, pub size: u64 }
+/// Yalnızca kullanılan alanlar okunur: sürüm ve dosyaların adı, özeti, boyu.
+pub fn manifest(y: &str) -> Option<(String, Vec<Dosya>)> {
+    let clean = |s: &str| s.trim().trim_matches(['\'', '"']).to_string();
+    let version = clean(y.lines().find_map(|l| l.strip_prefix("version:"))?);
+    let mut files: Vec<Dosya> = vec![];
+    for l in y.lines().filter(|l| l.starts_with([' ', '-'])) {
+        let l = l.trim_start();
+        let (new, l) = match l.strip_prefix("- ") { Some(r) => (true, r.trim_start()), None => (false, l) };
+        if new { files.push(Dosya { url: String::new(), sha512: String::new(), size: 0 }) }
+        let (Some(f), Some((k, v))) = (files.last_mut(), l.split_once(':')) else { continue };
+        match k { "url" => f.url = clean(v), "sha512" => f.sha512 = clean(v), "size" => f.size = clean(v).parse().unwrap_or(0), _ => {} }
+    }
+    // Dosya adı adres ya da klasör içeremez.
+    files.retain(|f| !f.sha512.is_empty() && !f.url.starts_with('.') && f.url.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-".contains(&c)));
+    (!version.is_empty() && version.bytes().all(|c| c.is_ascii_alphanumeric() || b".-".contains(&c))).then_some((version, files))
+}
+/// `a`, `b`den yeni mi. Deneme sürümleri (tireli) yeni sayılmaz.
+pub fn newer(a: &str, b: &str) -> bool {
+    if a.contains('-') { return false }
+    let n = |s: &str| s.split('-').next().unwrap().split('.').map(|x| x.parse().unwrap_or(0)).chain([0; 4]).take(4).collect::<Vec<u64>>();
+    n(a) > n(b) || (n(a) == n(b) && b.contains('-'))
+}
+fn list_name() -> &'static str { if cfg!(windows) { "latest.yml" } else if cfg!(target_os = "macos") { "latest-mac.yml" } else if cfg!(target_arch = "aarch64") { "latest-linux-arm64.yml" } else { "latest-linux.yml" } }
+pub fn pick(files: &[Dosya], os: &str, arm: bool) -> Option<Dosya> {
+    let end = match os { "windows" => ".exe", "macos" => ".dmg", _ => ".AppImage" };
+    files.iter().find(|f| f.url.to_ascii_lowercase().ends_with(&end.to_ascii_lowercase()) && (os != "macos" || f.url.to_ascii_lowercase().contains("arm64") == arm)).cloned()
+}
+pub fn agent() -> &'static ureq::Agent {
+    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
+    AGENT.get_or_init(|| ureq::Agent::new_with_config(ureq::Agent::config_builder().tls_config(ureq::tls::TlsConfig::builder().provider(TLS).root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(30))).user_agent("MED-PDF").build()))
+}
+fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> { agent().get(url).call().map_err(|e| e.to_string()) }
+fn sum(p: &Path) -> Option<String> { let mut f = std::fs::File::open(p).ok()?; let mut h = Sha512::new(); let mut b = vec![0; 1 << 20]; loop { let n = f.read(&mut b).ok()?; if n == 0 { break } h.update(&b[..n]) } Some(STANDARD.encode(h.finalize())) }
+/// Dosyayı indirir; özeti yayımlananla aynı değilse atar. Daha önce inmiş sağlam dosya yeniden indirilmez, eski sürümlerinki silinir.
+pub fn fetch(dir: &Path, f: &Dosya, url: &str, mut percent: impl FnMut(u64)) -> Result<PathBuf, String> {
+    let io = |e: std::io::Error| e.to_string();
+    std::fs::create_dir_all(dir).map_err(io)?;
+    let target = dir.join(&f.url);
+    for e in std::fs::read_dir(dir).map_err(io)?.flatten() { if e.file_name() != *f.url { let _ = std::fs::remove_file(e.path()); } }
+    if sum(&target).as_deref() == Some(&f.sha512) { return Ok(target) }
+    let r = get(url)?;
+    let size = if f.size > 0 { f.size } else { r.headers().get("content-length").and_then(|v| v.to_str().ok()?.parse().ok()).unwrap_or(0) };
+    let part = dir.join(format!("{}.part", f.url));
+    let (mut body, mut out, mut h, mut done, mut shown) = (r.into_body().into_reader(), std::fs::File::create(&part).map_err(io)?, Sha512::new(), 0u64, u64::MAX);
+    let mut b = vec![0; 1 << 17];
+    let r = loop {
+        match body.read(&mut b) {
+            Ok(0) => break Ok(()),
+            Ok(n) => { h.update(&b[..n]); if let Err(e) = out.write_all(&b[..n]) { break Err(e.to_string()) } done += n as u64; if f.size > 0 && done > f.size { break Err("İnen dosya beklenenden büyük".into()) } }
+            Err(e) => break Err(e.to_string())
+        }
+        let n = (done * 100).checked_div(size).unwrap_or(0).min(100);
+        if n != shown { shown = n; percent(n) }
+    };
+    drop(out);
+    let r = r.and_then(|_| if STANDARD.encode(h.finalize()) == f.sha512 { std::fs::rename(&part, &target).map_err(io) } else { Err("İnen dosya bozuk".into()) });
+    if r.is_err() { let _ = std::fs::remove_file(&part); }
+    r.map(|_| target)
+}
+#[derive(Default)]
+struct Ic { state: Value, file: Option<(PathBuf, String)>, busy: bool, started: bool }
+impl Ic {
+    /// İndirme ile kurulum arasında günler geçebilir; dosya o arada değiştiyse unutulur ve çalıştırılmaz.
+    fn intact(&mut self) -> Option<PathBuf> {
+        self.file = self.file.take().filter(|(p, wanted)| sum(p).as_ref() == Some(wanted));
+        self.file.as_ref().map(|f| f.0.clone())
+    }
+}
+pub struct Guncelle { ort: Arc<Ortam>, repo: Option<String>, ic: Mutex<Ic> }
+impl Guncelle {
+    /// Güncelleme kaynağı yalnızca yayımlanan paketlerde bulunur (`guncelleme.txt`: sahip/depo).
+    pub fn new(ort: Arc<Ortam>) -> Arc<Guncelle> {
+        let repo = std::fs::read_to_string(ort.kaynak.join("guncelleme.txt")).ok().map(|s| s.trim().to_string()).filter(|s| s.split('/').count() == 2 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c)))
+            .filter(|_| !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some());
+        let state = json!({ "phase": if repo.is_some() { "idle" } else { "unsupported" } });
+        Arc::new(Guncelle { ort, repo, ic: Mutex::new(Ic { state, ..Default::default() }) })
+    }
+    pub fn watch(self: &Arc<Self>, automatic: impl Fn() -> bool + Send + 'static) {
+        if self.repo.is_none() { return }
+        let me = self.clone();
+        std::thread::spawn(move || loop { if automatic() { me.check(); } std::thread::sleep(EVERY) });
+    }
+    pub fn state(&self) -> Value { self.ic.lock().unwrap().state.clone() }
+    pub fn set(&self, s: Value) { self.ic.lock().unwrap().state = s.clone(); self.ort.pencere.send("update:state", &s) }
+    /// Yeni sürümü arar; varsa indirme arka planda başlar. Hata, durum olarak arayüze ulaşır.
+    pub fn check(self: &Arc<Self>) -> Value {
+        let Some(repo) = self.repo.clone() else { return self.state() };
+        { let mut i = self.ic.lock().unwrap(); if i.busy || i.state["phase"] == "ready" { return i.state.clone() } i.busy = true }
+        self.set(json!({ "phase": "checking" }));
+        let r = self.look(&repo);
+        if !matches!(r, Ok(true)) { self.ic.lock().unwrap().busy = false }
+        if let Err(e) = r { self.failed(&e) }
+        self.state()
+    }
+    fn failed(&self, e: &str) {
+        eprintln!("Güncelleme: {e}");
+        self.set(json!({ "phase": "error", "message": if e.contains("404") { "Güncelleme kaynağında yayımlanmış bir sürüm bulunamadı." } else { "Güncelleme alınamadı. İnternet bağlantını kontrol edip yeniden dene." } }))
+    }
+    /// `true`: indirme başladı.
+    fn look(self: &Arc<Self>, repo: &str) -> Result<bool, String> {
+        let text = get(&format!("https://github.com/{repo}/releases/latest/download/{}", list_name()))?.into_body().read_to_string().map_err(|e| e.to_string())?;
+        let (version, files) = manifest(&text).ok_or("sürüm listesi okunamadı")?;
+        if !newer(&version, &self.ort.surum) { self.set(json!({ "phase": "current" })); return Ok(false) }
+        let f = pick(&files, std::env::consts::OS, cfg!(target_arch = "aarch64")).ok_or("bu bilgisayar için kurulum dosyası yok")?;
+        let notes: String = get(&format!("https://api.github.com/repos/{repo}/releases/tags/v{version}")).ok().and_then(|r| r.into_body().read_to_string().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
+            .and_then(|v| v["body"].as_str().map(plain)).unwrap_or_default();
+        let url = format!("https://github.com/{repo}/releases/download/v{version}/{}", f.url);
+        let me = self.clone();
+        std::thread::spawn(move || {
+            let show = |n: u64| me.set(json!({ "phase": "downloading", "version": version, "notes": notes, "percent": n }));
+            show(0);
+            let r = fetch(&me.ort.veri.join("guncelleme"), &f, &url, show);
+            me.ic.lock().unwrap().busy = false;
+            match r {
+                Ok(p) => { me.ic.lock().unwrap().file = Some((p, f.sha512.clone())); let mut s = json!({ "phase": "ready", "version": version, "notes": notes }); if cfg!(target_os = "macos") { s["manual"] = json!(true) } me.set(s) }
+                Err(e) => me.failed(&e)
+            }
+        });
+        Ok(true)
+    }
+    pub fn started(&self) -> bool { self.ic.lock().unwrap().started }
+    /// Kurulumu başlatır; çağıran uygulamayı kapatmalıdır. Mac'te kurulum penceresi açılır: açık uygulamanın yerine yenisi konamaz.
+    /// `quiet`: uygulama zaten kapanıyor; pencere göstermeden kurulur ve yeniden açılmaz.
+    pub fn install(&self, quiet: bool) -> Sonuc<bool> {
+        let mut i = self.ic.lock().unwrap();
+        if i.file.is_none() || i.state["phase"] != "ready" { return Ok(false) }
+        let Some(p) = i.intact() else {
+            drop(i);
+            const M: &str = "İnen kurulum dosyası değişmiş ya da silinmiş. Güncellemeyi yeniden denetle.";
+            self.set(json!({ "phase": "error", "message": M }));
+            return if quiet { Ok(false) } else { hata(M) }
+        };
+        i.started = true;
+        drop(i);
+        if cfg!(target_os = "macos") {
+            if quiet { return Ok(false) }
+            if self.ort.pencere.open_path(&p) { return Ok(true) }
+            self.set(json!({ "phase": "error", "message": "Kurulum dosyası açılamadı. Yeniden denetleyince baştan indirilir." }));
+            return hata("Kurulum dosyası açılamadı. Güncellemeyi yeniden denetle.")
+        }
+        if cfg!(windows) { std::process::Command::new(&p).args(if quiet { &["--updated", "/S"][..] } else { &["--updated", "--force-run"] }).spawn()?; return Ok(true) }
+        let app = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Güncellenecek dosya bulunamadı.")?);
+        let tmp = app.with_extension("yeni");
+        std::fs::copy(&p, &tmp)?;
+        #[cfg(unix)]
+        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
+        std::fs::rename(&tmp, &app)?;
+        if !quiet { std::process::Command::new(&app).spawn()?; }
+        Ok(true)
+    }
+}
+/// Sürüm notu Markdown yazılır; arayüze düz metin gider.
+fn plain(s: &str) -> String {
+    s.replace('\r', "").lines().map(|l| { let l = l.trim(); let l = l.trim_start_matches('#').trim_start(); l.strip_prefix("- ").or(l.strip_prefix("* ")).map_or(l.to_string(), |r| format!("• {r}")).replace("**", "").replace('`', "") }).filter(|l| !l.is_empty()).collect::<Vec<_>>().join("\n").chars().take(4000).collect()
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    const YML: &str = "version: 0.21.6\nfiles:\n  - url: MED-PDF-0.21.6-arm64.dmg\n    sha512: aa==\n    size: 12\n  - url: 'MED-PDF-0.21.6-x64.dmg'\n    sha512: bb==\n    size: 13\n  - url: ../kotu.dmg\n    sha512: cc==\n    size: 1\npath: MED-PDF-0.21.6-arm64.dmg\nsha512: aa==\nreleaseDate: '2026-12-20T10:00:00.000Z'\n";
+    #[test]
+    fn list_is_read_and_filtered() {
+        let (v, f) = manifest(YML).unwrap();
+        assert_eq!((&v[..], f.len(), f[0].size), ("0.21.6", 2, 12));
+        assert_eq!((pick(&f, "macos", true).unwrap().sha512, pick(&f, "macos", false).unwrap().sha512, pick(&f, "windows", false)), ("aa==".into(), "bb==".into(), None));
+    }
+    #[test]
+    fn changed_installer_is_not_run() {
+        let p = std::env::temp_dir().join(format!("medpdf-test-{}", crate::dosya::uuid()));
+        std::fs::write(&p, "kurulum").unwrap();
+        let mut i = Ic { file: Some((p.clone(), sum(&p).unwrap())), ..Default::default() };
+        assert_eq!(i.intact(), Some(p.clone()));
+        std::fs::write(&p, "baska").unwrap();
+        assert!(i.intact().is_none() && i.file.is_none());
+        std::fs::remove_file(p).unwrap();
+    }
+    #[test]
+    fn versions_compare() {
+        for (a, b, r) in [("1.0.0", "0.21.6", true), ("0.21.6", "0.21.6", false), ("0.9.0", "0.21.0", false), ("1.0.0", "1.0.0-rust.1", true), ("1.1.0-beta", "1.0.0", false), ("1.0", "1.0.0", false)] { assert_eq!(newer(a, b), r, "{a} {b}") }
+        assert_eq!(plain("## Yeni\r\n\r\n- **Hızlı** tarama\n* `x`"), "Yeni\n• Hızlı tarama\n• x");
+    }
+}

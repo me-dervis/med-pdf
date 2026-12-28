@@ -1,8 +1,8 @@
 {
-  "name": "med-pdf",
-  "productName": "MED-PDF",
-  "version": "0.21.6",
-  "description": "Açık kaynak, çökmeye dayanıklı PDF uygulaması",
+  "name": "med-pdf-rust",
+  "productName": "MED-PDF-RUST",
+  "version": "0.21.6-rust.1",
+  "description": "MED-PDF: Rust tarama hattı denemesi",
   "license": "MIT",
   "main": "out/main/index.js",
   "type": "module",

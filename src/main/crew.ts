@@ -1,74 +1,69 @@
-/** Uzun taramada sayfaları birkaç iş sürecine paylaştırır. */
+/** Uzun taramayı yürütür: sayfalar tek bir iş sürecinde, birçok iş parçacığında okunur. */
 
 export interface Machine { platform: string; cores: number; total: number; free: number }
 const MB = 2 ** 20
-/** Bir okuyucunun PDF motoru, dil verisi ve sayfa görüntüsü için kullandığı bellek. */
-const EACH = 560 * MB
-/** Belge bundan büyükse süreçlere bütünü değil, sıradaki sayfaları gider. */
-export const WHOLE = 48 * MB
-/** Büyük belgeden bir kerede kesilen sayfa sayısı. */
-export const SLICE = 8
+/** Bir iş parçacığının dil verisi ve sayfa görüntüleri için kullandığı bellek. */
+const EACH = 260 * MB
 
-/** Kaç süreç: her çekirdeğin hepsi değil, belleğin de yettiği kadar. `bytes` belgenin boyudur. */
+/** Kaç sayfa birlikte okunur: çekirdeklerin çoğu, belleğin de yettiği kadar. `bytes` belgenin boyudur. */
 export function crewSize(pages: number, bytes: number, m: Machine): number {
   // macOS dosya önbelleğini dolu bellek sayar; “boş” değeri çoğu zaman birkaç yüz MB görünür. Orada toplam belleğin yarısı kullanılabilir kabul edilir.
-  const room = (m.platform === 'darwin' ? Math.max(m.free, m.total * 0.5) : m.free) - 0.75 * 1024 * MB
-  const each = EACH + 2 * Math.min(bytes, WHOLE)
+  const room = (m.platform === 'darwin' ? Math.max(m.free, m.total * 0.5) : m.free) - 1024 * MB - 2 * bytes
+  // 16 iş parçacığından sonrası hızlandırmıyor, yalnızca bellek harcıyor (28 çekirdekte ölçüldü).
   const cores = m.cores <= 4 ? m.cores - 1 : Math.floor(m.cores * 0.7)
-  return Math.max(1, Math.min(pages, 16, cores, Math.floor(room / each)))
+  return Math.max(1, Math.min(pages, 16, cores, Math.floor(room / EACH)))
 }
 
-/** Sürekli açık bir iş süreci. Süreç kapanırsa `call` hata verir ve `dead` doğru olur. */
-export interface Helper { call<T>(op: string, ...args: unknown[]): Promise<T>; fire(): void; readonly dead: boolean }
-export interface CrewJob<T> {
-  pages: number[]
-  size: number
-  /** Bir süreç bir kerede kaç sayfa alır. */
-  batch: number
-  hire(): Helper
-  /** Süreci sıradaki sayfalara hazırlar; sayfaların o süreçteki numaralarını verir. */
-  load(h: Helper, pages: number[]): Promise<number[]>
-  read(h: Helper, page: number, at: number): Promise<T>
+/** `state`: 0 başladı, 1 bitti, 2 olmadı (`data` nedeni). */
+export interface Answer { page: number; state: number; data: Uint8Array; picture: Uint8Array }
+/** Açık bir iş süreci. Süreç kapanırsa `call` hata verir ve `dead` doğru olur. */
+export interface Helper { call<T>(op: string, ...args: unknown[]): Promise<T>; onReply(fn: (a: Answer) => void): void; fire(): void; readonly dead: boolean }
+export interface CrewJob {
+  /** Belgeyi açık tutan süreci verir; `solo` ise sayfalar tek tek okunur. */
+  open(solo: boolean): Promise<Helper>
+  run(h: Helper, pages: number[]): Promise<void>
   tick(done: number): void
   stopped(): boolean
 }
-export interface CrewResult<T> { done: Map<number, T>; failed: { page: number; why: string }[] }
+export interface CrewResult { done: Map<number, Answer>; failed: { page: number; why: string }[] }
 
-/** Bir sayfanın hatası diğerlerini düşürmez. Okunamayan sayfa temiz bir süreçte bir kez daha denenir. */
-export async function runCrew<T>(o: CrewJob<T>): Promise<CrewResult<T>> {
-  const queue = [...o.pages]
-  const done = new Map<number, T>()
-  const failed: CrewResult<T>['failed'] = []
-  const tried = new Set<number>()
-  const again = (page: number, why: string): void => { if (tried.has(page)) failed.push({ page, why }); else { tried.add(page); queue.push(page) } }
-  const one = async (): Promise<void> => {
+/** Bir sayfanın hatası diğerlerini düşürmez. Yarım kalan ya da okunamayan sayfa temiz bir süreçte, tek başına bir kez daha denenir. */
+export async function runCrew(pages: number[], o: CrewJob): Promise<CrewResult> {
+  const done = new Map<number, Answer>()
+  const failed: CrewResult['failed'] = []
+  let [queue, again]: number[][] = [[...pages], []]
+  let shut = 0
+  while (!o.stopped() && (queue.length || again.length)) {
+    const solo = !queue.length
+    const now = solo ? again : queue
+    if (solo) again = []; else queue = []
+    const [left, busy] = [new Set(now), new Set<number>()]
+    const bad = (page: number, why: string): void => { left.delete(page); if (solo) failed.push({ page, why }); else again.push(page) }
+    let why = 'Bu sayfa okunamadı.'
     let h: Helper | undefined
     try {
-      while (queue.length && !o.stopped()) {
-        const pages = queue.splice(0, tried.size && tried.has(queue[0]) ? 1 : o.batch)
-        if (!h || h.dead) h = o.hire()
-        let at: number[]
-        try { at = await o.load(h, pages) } catch (e) {
-          if (o.stopped()) return
-          for (const p of pages) again(p, (e as Error).message)
-          h.fire(); h = undefined
-          continue
-        }
-        for (const [i, page] of pages.entries()) {
-          if (o.stopped()) return
-          try { done.set(page, await o.read(h, page, at[i])) } catch (e) {
-            if (o.stopped()) return
-            // Hatadan sonra sürecin belleğine güvenilmez.
-            h.fire()
-            again(page, (e as Error).message); queue.unshift(...pages.slice(i + 1))
-            break
-          }
-          o.tick(done.size + failed.length)
-        }
-      }
-    } finally { h?.fire() }
+      h = await o.open(solo)
+      shut = 0
+      h.onReply((a) => {
+        if (a.state === 0) { busy.add(a.page); return }
+        busy.delete(a.page)
+        if (a.state === 1) { left.delete(a.page); done.set(a.page, a) } else bad(a.page, Buffer.from(a.data).toString() || why)
+        o.tick(done.size + failed.length)
+      })
+      await o.run(h, now)
+    } catch (e) {
+      why = (e as Error).message
+      h?.fire()
+      if (o.stopped()) break
+      // Belge iki kez açılamadıysa sorun sayfalarda değildir.
+      if (!h && ++shut > 1) { for (const page of [...left, ...queue, ...again]) failed.push({ page, why }); break }
+    }
+    if (o.stopped()) break
+    for (const p of busy) if (left.has(p)) bad(p, why)
+    // Süreç hiçbir sayfaya başlamadan kapandıysa sayfalar tek tek denenir; sonsuza dek dönülmez.
+    if (h && left.size === now.length) for (const p of [...left]) bad(p, why)
+    if (left.size) (solo ? again : queue).push(...left)
   }
-  await Promise.all(Array.from({ length: Math.min(o.size, o.pages.length) }, one))
   return { done, failed }
 }
 /** Kalan süre, son sayfaların hızından; başta tahmin yapılmaz. */

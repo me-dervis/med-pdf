@@ -23,10 +23,11 @@ test('düz metin, büyüteç, alana yakınlaşma, döndürme, iki görünüm, ka
 
   await pick('Büyüteç')
   const p = (await page.locator('[data-page="1"]').boundingBox())!
-  await page.mouse.move(p.x + 200, p.y + 130)
-  await page.waitForTimeout(600)
+  const dark = (): Promise<number> => page.locator('.lens').evaluate((c: HTMLCanvasElement) => { const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 90) n++; return n }, undefined, { timeout: 500 }).catch(() => 0)
+  // Büyüteç fareyi izler; yoğun bilgisayarda ilk hareket o hazır olmadan geçebilir.
+  let step = 0
+  await expect.poll(async () => { await page.mouse.move(p.x + 200 + (step++ % 2), p.y + 130); await page.waitForTimeout(200); return dark() }, { timeout: 8000 }).toBeGreaterThan(200)
   await shot('buyutec')
-  expect(await page.locator('.lens').evaluate((c: HTMLCanvasElement) => { const d = c.getContext('2d')!.getImageData(0, 0, c.width, c.height).data; let n = 0; for (let i = 0; i < d.length; i += 4) if (d[i] < 90) n++; return n })).toBeGreaterThan(200)
   await page.keyboard.press('Escape')
   await page.locator('.lens').waitFor({ state: 'detached' })
 
