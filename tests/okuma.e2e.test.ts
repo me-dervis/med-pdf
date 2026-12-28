@@ -1,6 +1,7 @@
+import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { button, drawn, file, launch, page, shots } from './harness'
+import { button, drawn, file, launch, openDoc, page, shots } from './harness'
 
 const pick = async (name: string): Promise<void> => {
   await button('Araçlar', true).click()
@@ -97,4 +98,16 @@ test('sesli okuma paragrafları sırayla okur ve sayfada gösterir', async () =>
   expect(await page.evaluate(() => (window as never as { said: string[] }).said)).toEqual(['Birinci cumle', 'Ikinci cumle'])
   await button('Sesli okumayı kapat').click()
   await page.locator('.speech').waitFor({ state: 'detached' })
+})
+
+test('harfleri tek tek yazılmış belgede sözcükler bütün kalır, ayrı sütunlar birleşmez', async () => {
+  const pdf = await PDFDocument.create()
+  const p = pdf.addPage([400, 200]), font = await pdf.embedFont('Helvetica')
+  // Tarayıcıların bastığı gibi: her harf ayrı, araları bir üst tam sayıya yuvarlanmış.
+  const put = (s: string, x: number, y: number): void => { for (const c of s) { p.drawText(c, { x, y, size: 16, font }); x += Math.ceil(font.widthOfTextAtSize(c, 16)) } }
+  put('Merhaba guzel dunya', 20, 150); put('Ikinci satir', 20, 126); put('sutun', 300, 150)
+  await launch()
+  const id = await openDoc(await file('harf-harf.pdf', Buffer.from(await pdf.save())))
+  const said = await page.evaluate((d) => (window as never as { medpdf: { text(d: string, n: number): Promise<{ text: string }[]> } }).medpdf.text(d, 0), id)
+  expect(said.map((r) => r.text.trim())).toEqual(['Merhaba guzel dunya', 'Ikinci satir', 'sutun'])
 })

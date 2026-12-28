@@ -111,7 +111,8 @@ unsafe extern "C" fn write_block(w: *mut FileWrite, from: *const c_void, len: c_
 }
 
 #[derive(Clone, Copy)]
-struct Letter { code: u32, fix: bool, l: f64, r: f64, t: f64, b: f64, gap: bool }
+/// `base`: yazı çizgisi, `size`: sayfadaki punto.
+struct Letter { code: u32, fix: bool, l: f64, r: f64, t: f64, b: f64, gap: bool, base: f64, size: f64 }
 /// Metnin her harfini sayfadaki yeriyle eşler; eşleşmeyen ya da soldan sağa gitmeyen satırda sonuç yoktur.
 fn edges(text: &str, letters: &[Letter], left: f64, right: f64) -> Option<Vec<f64>> {
     let (mut out, mut i, mut end) = (vec![], 0, left);
@@ -327,25 +328,42 @@ impl Belge {
     }
 
     pub fn text(&self, index: usize) -> R<Vec<TextRun>> {
-        struct Piece { rect: Rect, l: f64, t: f64, r: f64, b: f64 }
+        // `own`: harflerinin aralığı, `glued`: ayrı yazılmış harflerden birleşti.
+        struct Piece { rect: Rect, l: f64, t: f64, r: f64, b: f64, own: Option<(usize, usize)>, glued: bool }
         let m = self.m;
         self.with_text(index, |page, tp| {
             let letters = self.letters(tp);
             // Bazı programlar bir sözcüğü birkaç parçada yazar; bitişik parçalar tek satır parçası sayılır.
             let mut pieces: Vec<Piece> = vec![];
+            // Harfin ortası dikdörtgenin içinde mi.
+            let inside = |c: &Letter, [l, t, r, b]: [f64; 4]| { let (x, y) = ((c.l + c.r) / 2.0, (c.b + c.t) / 2.0); x >= l - 0.5 && x <= r + 0.5 && y >= b - c.t + c.b && y <= t + c.t - c.b };
+            let mut seen = 0;
             self.each_rect(page, tp, 0, -1, |rect, [l, t, r, b]| {
                 let h = t - b;
-                if let Some(p) = pieces.last_mut() && l > p.l && l - p.r < h * 0.12 && l - p.r > -h * 0.6 && t.min(p.t) - b.max(p.b) > 0.7 * h.max(p.t - p.b) {
+                // Tarayıcıların bastığı PDF'te her harf ayrı yazılır, araları da yuvarlanır: aynı satırda önceki harfin hemen ardından gelen, parçayı sürdürür.
+                let first = (seen..letters.len().min(seen + 50)).find(|&i| { let c = &letters[i]; let half = (c.t - c.b) / 2.0; inside(c, [l, t, r, b]) && (b - half..=t + half).contains(&((c.b + c.t) / 2.0)) });
+                let follows = first.is_some_and(|i| i > 0 && { let (p, c) = (&letters[i - 1], &letters[i]); let (e, d) = (c.size, c.l - p.r); d > -0.3 * e && d < if c.gap { 0.45 } else { 0.2 } * e && (c.base - p.base).abs() < 0.05 * e && (e - p.size).abs() < 0.05 * e });
+                if let Some(i) = first { seen = i + 1; while seen < letters.len() && inside(&letters[seen], [l, t, r, b]) { seen += 1 } }
+                if follows { while pieces.last().is_some_and(|p| p.own.is_none()) { pieces.pop(); } } // ayrı yazılmış boşluk
+                if let Some(p) = pieces.last_mut() && l > p.l && (follows || l - p.r < h * 0.12 && l - p.r > -h * 0.6 && t.min(p.t) - b.max(p.b) > 0.7 * h.max(p.t - p.b)) {
                     let (x, y) = (p.rect.x.min(rect.x), p.rect.y.min(rect.y));
                     p.rect = Rect { x, y, w: (p.rect.x + p.rect.w).max(rect.x + rect.w) - x, h: (p.rect.y + p.rect.h).max(rect.y + rect.h) - y };
-                    p.r = p.r.max(r); p.t = p.t.max(t); p.b = p.b.min(b);
-                } else { pieces.push(Piece { rect, l, t, r, b }) }
+                    p.own = match (p.own, first) { (Some((a, _)), Some(_)) => Some((a, seen)), (a, None) => a, (None, Some(i)) => Some((i, seen)) }; p.glued |= follows; p.r = p.r.max(r); p.t = p.t.max(t); p.b = p.b.min(b);
+                } else { pieces.push(Piece { rect, l, t, r, b, own: first.map(|i| (i, seen)), glued: false }) }
             });
             let turned = unsafe { (m.FPDFPage_GetRotation)(page) } != 0;
             let (mut runs, mut next) = (vec![], 0);
-            for Piece { rect, l, t, r, b } in pieces {
+            for Piece { rect, l, t, r, b, own, glued } in pieces {
+                if let (true, Some((a, z))) = (glued, own) {
+                    let own = &letters[a..z];
+                    // PDFium yuvarlanmış aralığı da boşluk sayabilir; gerçek boşluk puntonun onda birinden geniştir.
+                    let text: String = own.iter().enumerate().flat_map(|(i, c)| [(i > 0 && c.gap && c.l - own[i - 1].r > 0.1 * c.size).then_some(' '), if c.fix { Some('i') } else { char::from_u32(c.code) }]).flatten().collect();
+                    let edges = if turned { None } else { edges(&text, own, l, r) };
+                    (next, _) = (z, runs.push(TextRun { rect, text, edges }));
+                    continue
+                }
                 // Satırlar sayfadaki harf sırasıyla gelir; her satır kendi harflerini kaldığı yerden toplar.
-                let within = |c: &Letter| { let (x, y) = ((c.l + c.r) / 2.0, (c.b + c.t) / 2.0); x >= l - 0.5 && x <= r + 0.5 && y >= b - c.t + c.b && y <= t + c.t - c.b };
+                let within = |c: &Letter| inside(c, [l, t, r, b]);
                 let mut from = next;
                 while from < letters.len() && from < next + 50 && !within(&letters[from]) { from += 1 }
                 let start = from;
@@ -385,7 +403,11 @@ impl Belge {
                 let mut v = [0f32; 4];
                 if (m.FPDFText_GetLooseCharBox)(tp, i, v.as_mut_ptr()) == 0 { continue }
                 let [l, t, r, b] = v.map(f64::from);
-                out.push(Letter { code, fix: fix.contains(&i), l, r, t: t.max(b), b: t.min(b), gap });
+                let (mut x, mut y, mut mx) = (0.0, 0.0, [0f32; 6]);
+                (m.FPDFText_GetCharOrigin)(tp, i, &mut x, &mut y);
+                (m.FPDFText_GetMatrix)(tp, i, mx.as_mut_ptr().cast());
+                let size = (m.FPDFText_GetFontSize)(tp, i).abs() * f64::from(mx[2].hypot(mx[3]));
+                out.push(Letter { code, fix: fix.contains(&i), l, r, t: t.max(b), b: t.min(b), gap, base: y, size });
                 gap = false;
             }
         }

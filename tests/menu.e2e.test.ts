@@ -157,7 +157,7 @@ test('güncelleme hazır olunca tek düğmeyle kurulur, sürerken yapılacak iş
   expect(await page.getByText('sürükle').count()).toBe(0)
   await page.screenshot({ path: `${shots}/guncelleme-hazir.png` })
   await host('send', 'update:state', { phase: 'installing', version: '9.9.9', notes: '' })
-  await page.getByText('kendiliğinden yeniden açılır').waitFor()
+  await page.getByText('Bir şey yapman gerekmiyor').waitFor()
   expect(await button('Şimdi güncelle').count()).toBe(0)
 })
 
