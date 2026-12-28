@@ -91,8 +91,10 @@ pub fn loading(w: &tauri::WebviewWindow) -> bool {
 unsafe fn save(v: &WKWebView, win: &NSWindow, out: &Path, k: Kagit) {
     unsafe {
         let info = NSPrintInfo::init(NSPrintInfo::alloc());
-        info.setPaperSize(if k.landscape { NSSize::new(k.h, k.w) } else { NSSize::new(k.w, k.h) });
-        info.setOrientation(if k.landscape { NSPaperOrientation::Landscape } else { NSPaperOrientation::Portrait });
+        // Yön kâğıda uymazsa macOS eni ile boyunu değiştirir; kısa sayfada en, boydan uzundur.
+        let (w, h) = if k.landscape { (k.h, k.w) } else { (k.w, k.h) };
+        info.setOrientation(if w > h { NSPaperOrientation::Landscape } else { NSPaperOrientation::Portrait });
+        info.setPaperSize(NSSize::new(w, h));
         for f in [NSPrintInfo::setTopMargin, NSPrintInfo::setBottomMargin, NSPrintInfo::setLeftMargin, NSPrintInfo::setRightMargin] { f(&info, 28.8) }
         info.setJobDisposition(NSPrintSaveJob);
         info.dictionary().setObject_forKey(&NSURL::fileURLWithPath(&NSString::from_str(&out.to_string_lossy())), objc2::runtime::ProtocolObject::from_ref(NSPrintJobSavingURL));

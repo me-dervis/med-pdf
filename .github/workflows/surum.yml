@@ -12,10 +12,11 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # Mac şimdilik kapalı; açılmadan sürüm yayımlanamaz (yayin.mjs Mac dosyalarını arar).
         include:
           - { os: windows-latest, platform: win32-x64, target: x86_64-pc-windows-gnullvm }
-          - { os: macos-15, platform: darwin-arm64, target: aarch64-apple-darwin }
-          - { os: macos-latest, platform: darwin-x64, target: x86_64-apple-darwin }
+          # - { os: macos-15, platform: darwin-arm64, target: aarch64-apple-darwin }
+          # - { os: macos-latest, platform: darwin-x64, target: x86_64-apple-darwin }
           - { os: ubuntu-22.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
@@ -36,7 +37,7 @@ jobs:
         run: python3 -m pip install --user --break-system-packages ziglang==0.17.1 ninja || python -m pip install ziglang==0.17.1 ninja
       # Deneme dallarında derlenmiş parçalar saklanır; yayımlanan sürüm her zaman baştan derlenir.
       - if: github.ref_type != 'tag'
-        uses: actions/cache@v4
+        uses: actions/cache/restore@v4
         with:
           path: "~/.cargo/registry\nuyg/target"
           key: rust-${{ matrix.platform }}-${{ github.run_id }}
@@ -76,6 +77,12 @@ jobs:
       - if: runner.os == 'Windows'
         shell: powershell
         run: uyg/betik/yukseltme.ps1
+      # Test kalsa da derlenen parçalar saklanır; sonraki tur baştan derlemez.
+      - if: github.ref_type != 'tag'
+        uses: actions/cache/save@v4
+        with:
+          path: "~/.cargo/registry\nuyg/target"
+          key: rust-${{ matrix.platform }}-${{ github.run_id }}-${{ github.run_attempt }}
       # Pencere testleri: paketteki motorla, testlere yanıt veren ayrı bir pencere derlemesiyle.
       - name: Pencere testleri
         run: |
@@ -90,6 +97,7 @@ jobs:
   # Dört platformun testleri de geçmeden taslak oluşmaz.
   yayin:
     needs: build
+    if: github.ref_type == 'tag'
     runs-on: ubuntu-latest
     permissions: { contents: write }
     steps:

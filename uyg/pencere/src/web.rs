@@ -86,9 +86,16 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
             // Alçak pencerede ölçülür; kısa sayfanın altında boşluk kalmaz.
             if o.whole { let _ = w.set_size(tauri::LogicalSize::new(1100.0, 100.0)); std::thread::sleep(Duration::from_millis(300)); tall = value(&w, BOY).parse().unwrap_or(0.0) }
         }
-        let (pw, ph) = if tall > 0.0 { (11.46, f64::min(200.0, tall / 96.0 + 1.0)) } else { (8.27, 11.69) };
-        write(&w, &out, Kagit { w: pw * 72.0, h: ph * 72.0, landscape: o.landscape, background: o.background })?;
-        std::fs::read(&out).ok().filter(|b| b.starts_with(b"%PDF")).ok_or_else(|| "Sayfa PDF’e çevrilemedi.".into())
+        let (pw, mut ph) = if tall > 0.0 { (11.46, f64::min(200.0, tall / 96.0 + 1.0)) } else { (8.27, 11.69) };
+        loop {
+            let _ = std::fs::remove_file(&out);
+            write(&w, &out, Kagit { w: pw * 72.0, h: ph * 72.0, landscape: o.landscape, background: o.background })?;
+            let b = std::fs::read(&out).ok().filter(|b| b.starts_with(b"%PDF")).ok_or("Sayfa PDF’e çevrilemedi.")?;
+            // Baskı düzeni ekrandakinden biraz uzun olabilir; son satırlar ikinci sayfaya taştıysa kâğıt uzatılır.
+            let n = if tall > 0.0 && ph < 200.0 { crate::app().ort.work("info", cekirdek::dizi![b.clone(), ""]).ok().and_then(|i| i.to::<serde_json::Value>().ok()).and_then(|i| i["pages"].as_array().map(Vec::len)).unwrap_or(1) } else { 1 };
+            if n < 2 { return Ok(b) }
+            ph = f64::min(200.0, if n > 2 { ph * (n as f64 - 0.8) } else { ph * 1.04 + 0.3 })
+        }
     })();
     let _ = w.destroy();
     let _ = std::fs::remove_file(out);
