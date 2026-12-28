@@ -15,5 +15,7 @@ module.exports = {
     installerSidebar: 'build/installerSidebar.bmp', uninstallerSidebar: 'build/installerSidebar.bmp', installerHeader: 'build/installerHeader.bmp', createDesktopShortcut: true, shortcutName: name, deleteAppDataOnUninstall: false, packElevateHelper: false },
   mac: { identity: null, target: ['dmg', 'zip'], artifactName: `${name}-\${version}-\${arch}.\${ext}` },
   dmg: { background: 'build/background.png', window: { width: 600, height: 400 }, contents: [{ x: 150, y: 225 }, { x: 450, y: 225, type: 'link', path: '/Applications' }] },
-  linux: { fileAssociations, target: ['AppImage', 'deb'], category: 'Office', maintainer: 'MED-PDF', executableName: name.toLowerCase(), artifactName: `${name}-\${version}-\${arch}.\${ext}` }
+  linux: { fileAssociations, target: ['AppImage', 'deb'], category: 'Office', maintainer: 'MED-PDF', executableName: name.toLowerCase(), artifactName: `${name}-\${version}-\${arch}.\${ext}` },
+  // Varsayılan bağımlılıklar ve kurulum betikleri Electron içindir.
+  deb: { depends: ['libwebkit2gtk-4.1-0', 'libgtk-3-0', 'xdg-utils'], recommends: ['gstreamer1.0-plugins-good'], afterInstall: 'uyg/betik/deb-kur.sh', afterRemove: 'uyg/betik/deb-kaldir.sh' }
 }

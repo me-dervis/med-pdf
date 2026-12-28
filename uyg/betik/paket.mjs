@@ -68,6 +68,8 @@ if (os === 'mac') {
   // Apple sertifikası olmadan yerel imza: hiç imzasız paketi macOS "hasar görmüş" diye reddeder.
   for (const f of [join(res, lib), ...copies, join(bin, 'medpdf-motor'), join(out, `${name}.app`)]) run('codesign', ['--force', '--sign', '-', f])
 }
+// deb paketleyicisi bu klasöre yazar.
+if (os === 'linux') mkdirSync(join(out, 'resources'), { recursive: true })
 if (os === 'linux') for (const f of [main, 'medpdf-motor']) chmodSync(join(bin, f), 0o755)
 if (process.argv.includes('--dizme-yalniz')) process.exit()
 node('electron-builder/cli.js', '--config', 'uyg/betik/paket.config.cjs', `--${os}`, `--${arch}`, '--prepackaged', os === 'mac' ? join(out, `${name}.app`) : out, '--publish', repo && process.env.GITHUB_REF_TYPE === 'tag' ? 'always' : 'never')

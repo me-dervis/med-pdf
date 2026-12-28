@@ -53,6 +53,7 @@ test('karşılaştırma sonucu listelenir, işaretli kopya açılır; sık kulla
   await start('Belgeleri karşılaştır')
   await answers({ open: old })
   await button('Dosya seç').click()
+  await page.getByText('eski.pdf', { exact: true }).waitFor()
   await button('Karşılaştır', true).click()
   await page.locator('.report').getByText('“5000” yerine “7500”').waitFor()
   await page.screenshot({ path: `${shots}/karsilastirma.png` })

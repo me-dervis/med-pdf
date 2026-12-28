@@ -62,6 +62,11 @@ export async function launch(...files: string[]): Promise<void> {
       new EventSource('/olay').onmessage = (e) => { const [k, v] = JSON.parse(e.data); k === 'deneme:blur' ? document.activeElement?.blur() : window.__medpdfOlay(k, v) }
     }`)
     page = context.pages()[0] ?? await context.newPage()
+    // Mac'te bu kısayollar sistem menüsünden komut olarak gelir; yazı kutusunda da Control yerine Command kullanılır.
+    if (process.platform === 'darwin') {
+      const menu: Record<string, string> = { o: 'open', w: 'close', f: 'find', k: 'preferences' }, press = page.keyboard.press.bind(page.keyboard)
+      page.keyboard.press = async (key, o) => { const c = /^Control\+(.+)$/.exec(key)?.[1]; if (c && menu[c]) await host('send', 'command', menu[c]); else await press(c === 'End' ? 'Meta+ArrowDown' : c ? `Meta+${c}` : key, o) }
+    }
     await page.goto(root)
   } else {
     // Boş noktayı WebView2 seçer ve bu dosyaya yazar; önceden seçilen nokta aynı anda koşan başka bir teste gidebilir.

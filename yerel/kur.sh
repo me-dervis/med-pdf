@@ -56,7 +56,7 @@ G=(-G Ninja -DCMAKE_POLICY_VERSION_MINIMUM=3.5 -DCMAKE_BUILD_TYPE=Release -DBUIL
 OFF=(); for k in ZLIB PNG GIF JPEG TIFF PkgConfig; do OFF+=(-DCMAKE_DISABLE_FIND_PACKAGE_$k=ON); done; OFF+=(-DOPENJPEG_SUPPORT=OFF)
 cmake -S "$ARA/leptonica" -B "$ARA/lept-b" "${G[@]}" "${CM[@]}" "${OFF[@]}" -DSW_BUILD=OFF -DBUILD_PROG=OFF -DHAVE_FMEMOPEN=0 -DHAVE_FSTATAT=0 -DCMAKE_INSTALL_PREFIX="$ARA/kur" >"$ARA/lept.log"
 cmake --build "$ARA/lept-b" --target install >>"$ARA/lept.log"
-cmake -S "$ARA/tesseract" -B "$ARA/tess-b" "${G[@]}" "${CM[@]}" -DLeptonica_DIR="$ARA/kur/lib/cmake/leptonica" -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DDISABLED_LEGACY_ENGINE=ON -DDISABLE_ARCHIVE=ON -DDISABLE_CURL=ON -DDISABLE_TIFF=ON -DGRAPHICS_DISABLED=ON -DOPENMP_BUILD=OFF -DFAST_FLOAT=ON -DENABLE_NATIVE=OFF -DENABLE_LTO=OFF >"$ARA/tess.log"
+cmake -S "$ARA/tesseract" -B "$ARA/tess-b" "${G[@]}" "${CM[@]}" -DLeptonica_DIR="$ARA/kur/lib/cmake/leptonica" -DCMAKE_FIND_ROOT_PATH_MODE_PACKAGE=BOTH -DSW_BUILD=OFF -DBUILD_TRAINING_TOOLS=OFF -DBUILD_TESTS=OFF -DDISABLED_LEGACY_ENGINE=ON -DDISABLE_ARCHIVE=ON -DDISABLE_CURL=ON -DDISABLE_TIFF=ON -DGRAPHICS_DISABLED=ON -DOPENMP_BUILD=OFF -DFAST_FLOAT=ON -DENABLE_NATIVE=OFF -DENABLE_LTO=OFF >"$ARA/tess.log"
 cmake --build "$ARA/tess-b" --target libtesseract >>"$ARA/tess.log"
 mkdir -p "$ARA/kitaplik"; cp "$(find "$ARA/kur" -name 'libleptonica*.a' | head -1)" "$ARA/kitaplik/libleptonica.a"; cp "$(find "$ARA/tess-b" -name 'libtesseract*.a' | head -1)" "$ARA/kitaplik/libtesseract.a"
 I="-I$ARA/tesseract/include -I$ARA/tess-b/include -I$ARA/tess-b -I$ARA/kur/include/leptonica"

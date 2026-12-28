@@ -65,6 +65,13 @@ jobs:
         run: |
           sudo apt-get install -y imagemagick openbox >/dev/null
           xvfb-run -a -s '-screen 0 1400x1000x24' bash -c 'openbox & dist/hazir-linux-x64/${MEDPDF_AD,,} & pid=$!; sleep 20; import -window root ekran.png || true; kill -0 $pid && kill $pid'
+          # Kurulan paket de açılmalı.
+          sudo apt-get install -y ./dist/*.deb
+          xvfb-run -a ${MEDPDF_AD,,} & sleep 15
+          pgrep -af "/opt/$MEDPDF_AD|^${MEDPDF_AD,,}"
+          pkill -f "medpdf-motor|${MEDPDF_AD,,}$" || true
+          sudo apt-get remove -y ${MEDPDF_AD,,}
+          if command -v ${MEDPDF_AD,,}; then exit 1; fi
       # Pencere testleri: paketteki motorla, testlere yanıt veren ayrı bir pencere derlemesiyle.
       - name: Pencere testleri
         run: |
