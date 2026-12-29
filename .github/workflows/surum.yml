@@ -12,11 +12,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Mac şimdilik kapalı; açılmadan sürüm yayımlanamaz (yayin.mjs Mac dosyalarını arar).
         include:
           - { os: windows-latest, platform: win32-x64, target: x86_64-pc-windows-gnullvm }
-          # - { os: macos-15, platform: darwin-arm64, target: aarch64-apple-darwin }
-          # - { os: macos-latest, platform: darwin-x64, target: x86_64-apple-darwin }
+          - { os: macos-15, platform: darwin-arm64, target: aarch64-apple-darwin }
+          - { os: macos-latest, platform: darwin-x64, target: x86_64-apple-darwin }
           - { os: ubuntu-22.04, platform: linux-x64, target: x86_64-unknown-linux-gnu }
     runs-on: ${{ matrix.os }}
     defaults: { run: { shell: bash } }
