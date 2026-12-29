@@ -5,7 +5,7 @@ use crate::duzen::trim;
 use crate::ek::{Line, Report};
 use crate::isler::{Env, Sanitize, open, sanitize};
 use crate::karsi::{unique, words};
-use crate::katman::{Item, Sheet, overlay};
+use crate::katman::{Item, Sheet, lay, overlay};
 use crate::pdfium::H;
 use crate::tara::{Usage, font_info, scan_page};
 use crate::tel::{Bytes, Edit, Lay};
@@ -214,8 +214,13 @@ pub fn to_pdf_a(env: &Env, mut bytes: Vec<u8>, part: u32) -> R<Arsiv> {
             sheets.push(Sheet { w: sizes[i].width, h: sizes[i].height, items: all.iter().filter(|w| w.page == i && w.rect.w > 0.5 && w.rect.h > 0.5).map(|w| Item::Text { text: w.text.clone(), x: w.rect.x, y: w.rect.y + w.rect.h * 0.8, size: (w.rect.h * 0.85).max(1.0), hidden: true, width: Some(w.rect.w), color: None, opacity: None, angle: None, align: None, bold: false }).collect() });
             d.rasterize(i, 200.0, false, |_, _| ())?;
         }
-        d.edit(&Edit::Overlay { tag: "yazi".into(), under: false, pages: pictures.iter().enumerate().map(|(source, &page)| Lay { page, source }).collect(), pdf: Bytes(overlay(&sheets)?) })?;
+        let (layer, pages): (_, Vec<Lay>) = (overlay(&sheets)?, pictures.iter().enumerate().map(|(source, &page)| Lay { page, source }).collect());
         bytes = d.save(false)?;
+        // PDFium her sayfayı yazarken bütün belgeyi gezer; uygun belgede katman doğrudan eklenir.
+        match lay(&bytes, "", &layer, "yazi", false, &pages, &sizes) {
+            Some((b, rest)) if rest.is_empty() => bytes = b,
+            _ => { d.edit(&Edit::Overlay { tag: "yazi".into(), under: false, pages, pdf: Bytes(layer) })?; bytes = d.save(false)? }
+        }
     }
     env.progress("Kurallara uyduruluyor", 80.0);
     bytes = sanitize(m, bytes, Sanitize { scripts: true, ..Default::default() })?;

@@ -4,6 +4,7 @@ use crate::belge::{Belge, R, Rect, View, round};
 use crate::icerik::{FORM, IMAGE};
 use crate::onar::mended;
 use crate::pdfium::H;
+use crate::yon;
 use regex::Regex;
 use serde::Serialize;
 use std::ffi::{c_int, c_ulong};
@@ -16,17 +17,18 @@ pub struct Style { pub size: f64, pub bold: bool, pub italic: bool, pub color: S
 #[derive(Clone, Debug)]
 pub struct Span { pub text: String, pub style: Style }
 #[derive(Clone, Debug)]
-pub struct Line { pub rect: Rect, pub spans: Vec<Span>, pub size: f64 }
+pub struct Line { pub rect: Rect, pub spans: Vec<Span>, pub size: f64, /** Sağdan sola okunur. */ pub rtl: bool }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Align { Left, Center, Right }
 #[derive(Clone, Debug)]
 pub struct Para { pub rect: Rect, pub lines: Vec<Line>, pub spans: Vec<Span>, pub align: Align, pub level: u8 }
 #[derive(Clone, Debug)]
-pub struct Table { pub rect: Rect, pub rows: Vec<Vec<String>>, pub widths: Vec<f64> }
+pub struct Table { pub rect: Rect, pub rows: Vec<Vec<String>>, pub widths: Vec<f64>, /** İlk sütun sağdadır. */ pub rtl: bool }
 #[derive(Clone, Debug)]
 pub struct Picture { pub rect: Rect, pub png: Vec<u8>, pub pw: usize, pub ph: usize }
 #[derive(Clone, Debug)]
 pub enum Block { Para(Para), Table(Table), Image(Picture) }
+impl Para { pub fn rtl(&self) -> bool { self.lines[0].rtl } }
 impl Block { pub fn rect(&self) -> Rect { match self { Block::Para(p) => p.rect, Block::Table(t) => t.rect, Block::Image(i) => i.rect } } }
 pub struct Layout { pub width: f64, pub height: f64, pub blocks: Vec<Block> }
 /// Okuma sırasındaki bölüm.
@@ -88,12 +90,14 @@ fn words(d: &Belge, index: usize) -> R<Vec<Word>> {
         let mut out: Vec<Word> = vec![];
         let mut open = false;
         let fix = mended(d, tp);
-        for i in 0..unsafe { (m.FPDFText_CountChars)(tp) } { unsafe {
-            let Some(code) = (if fix.contains(&i) { Some(0x69) } else { d.letter_code(tp, i) }) else { continue };
+        let lines = yon::lines(d, page, tp);
+        for (i, seat) in lines.order(unsafe { (m.FPDFText_CountChars)(tp) }) { unsafe {
+            if let Some(h) = seat && h.gap { open = false }
+            let Some(code) = (if let Some(h) = seat { Some(h.c as u32) } else if fix.contains(&i) { Some(0x69) } else { d.letter_code(tp, i) }) else { continue };
             if code <= 32 || code == 0xa0 { if code != 2 { open = false } else if open { out.last_mut().unwrap().text.push('-') } continue }
             let mut v = [0f32; 4];
             if (m.FPDFText_GetLooseCharBox)(tp, i, v.as_mut_ptr()) == 0 { continue }
-            let r = d.to_seen(page, v[0] as f64, v[1] as f64, v[2] as f64, v[3] as f64);
+            let r = seat.map_or_else(|| d.to_seen(page, v[0] as f64, v[1] as f64, v[2] as f64, v[3] as f64), |h| h.rect);
             let weight = (m.FPDFText_GetFontWeight)(tp, i);
             let mut c = [0u32; 4];
             let [cr, cg, cb, ca] = &mut c;
@@ -140,10 +144,20 @@ fn to_lines(list: &[Word]) -> Vec<Line> {
                 continue
             }
         }
-        out.push(Line { rect: r, size: w.style.size, spans: vec![new] });
+        out.push(Line { rect: r, size: w.style.size, spans: vec![new], rtl: false });
+    }
+    let page = (low(out.iter().map(|l| l.rect.x)), high(out.iter().map(|l| l.rect.x + l.rect.w)));
+    for l in out.iter_mut().filter(|l| l.spans.iter().any(|s| s.text.chars().any(yon::rtl))) {
+        let seen: Vec<(usize, char)> = l.spans.iter().enumerate().flat_map(|(i, s)| s.text.chars().map(move |c| (i, c))).collect();
+        let (rtl, said) = yon::read(&seen, |t| t.1, (l.rect.x, l.rect.x + l.rect.w), page);
+        let mut spans: Vec<Span> = vec![];
+        for ((i, _), c) in said { let style = &l.spans[i].style; match spans.last_mut() { Some(s) if same(&s.style, style) => s.text.push(c), _ => spans.push(Span { text: c.into(), style: style.clone() }) } }
+        (l.spans, l.rtl) = (spans, rtl);
     }
     out
 }
+/// Sağdan sola satırlar çoğunlukta mı.
+fn mostly_rtl<'a>(l: impl Iterator<Item = &'a Line>) -> bool { l.map(|l| if l.rtl { 1 } else if text_of(&l.spans).chars().any(char::is_alphabetic) { -1 } else { 0 }).sum::<i32>() > 0 }
 enum Item { Line(Line), Table(Table) }
 /// Yan yana duran parçalar tablo satırıdır; alt alta en az iki satır varsa tablo sayılır.
 fn to_tables(lines: Vec<Line>) -> Vec<Item> {
@@ -172,7 +186,7 @@ fn to_tables(lines: Vec<Line>) -> Vec<Item> {
             full.sort_by(|a, b| a.x.total_cmp(&b.x));
             for c in full { match cols.last_mut() { Some(k) if c.x < k.1 => k.1 = k.1.max(c.x + c.w), _ => cols.push((c.x, c.x + c.w)) } }
         }
-        if cols.len() < 2 { out.extend(rows[i].iter().cloned().map(Item::Line)); i += 1; continue }
+        if cols.len() < 2 { let mut l: Vec<Line> = rows[i].clone(); if mostly_rtl(l.iter()) { l.reverse() } out.extend(l.into_iter().map(Item::Line)); i += 1; continue }
         let near = |c: Rect| { let mut best = (0, f64::NEG_INFINITY); for (n, k) in cols.iter().enumerate() { let s = k.1.min(c.x + c.w) - k.0.max(c.x); if s > best.1 { best = (n, s) } } best.0 };
         let mut grid: Vec<Vec<String>> = vec![];
         for r in part {
@@ -182,7 +196,10 @@ fn to_tables(lines: Vec<Line>) -> Vec<Item> {
         }
         let all = || part.iter().flatten().map(|l| l.rect);
         let (x, y) = (low(all().map(|c| c.x)), low(all().map(|c| c.y)));
-        out.push(Item::Table(Table { rows: grid, rect: Rect { x, y, w: high(all().map(|c| c.x + c.w)) - x, h: high(all().map(|c| c.y + c.h)) - y }, widths: cols.iter().enumerate().map(|(n, c)| cols.get(n + 1).map_or(c.1 + 6.0, |q| q.0) - c.0).collect() }));
+        let mut widths: Vec<f64> = cols.iter().enumerate().map(|(n, c)| cols.get(n + 1).map_or(c.1 + 6.0, |q| q.0) - c.0).collect();
+        let rtl = mostly_rtl(part.iter().flatten());
+        if rtl { widths.reverse(); for r in &mut grid { r.reverse() } }
+        out.push(Item::Table(Table { rows: grid, rtl, widths, rect: Rect { x, y, w: high(all().map(|c| c.x + c.w)) - x, h: high(all().map(|c| c.y + c.h)) - y } }));
         i = j;
     }
     out
@@ -195,8 +212,10 @@ pub fn hyphen(end: &str, next: &str) -> bool {
 }
 fn to_paras(items: Vec<Item>, width: f64) -> Vec<Block> {
     let mut weight: Vec<(f64, usize)> = vec![];
-    let mut edges: Vec<(f64, f64)> = vec![];
-    for i in &items { if let Item::Line(l) = i { edges.push((l.rect.x, l.rect.x + l.rect.w)); let n = len16(&text_of(&l.spans)); match weight.iter_mut().find(|w| w.0 == l.size) { Some(w) => w.1 += n, None => weight.push((l.size, n)) } } }
+    let mut edges: [Vec<(f64, f64)>; 2] = [vec![], vec![]];
+    // Sağdan sola satırlar aynadaki yerleriyle ölçülür: onlarda satır sağda başlar, solda biter.
+    let seat = |r: Rect, rtl: bool| if rtl { Rect { x: width - r.x - r.w, ..r } } else { r };
+    for i in &items { if let Item::Line(l) = i { for rtl in [false, true] { let r = seat(l.rect, rtl); edges[rtl as usize].push((r.x, r.x + r.w)) } let n = len16(&text_of(&l.spans)); match weight.iter_mut().find(|w| w.0 == l.size) { Some(w) => w.1 += n, None => weight.push((l.size, n)) } } }
     weight.sort_by(|a, b| b.1.cmp(&a.1));
     let body = weight.first().map_or(11.0, |w| w.0);
     let mut out: Vec<Block> = vec![];
@@ -205,18 +224,18 @@ fn to_paras(items: Vec<Item>, width: f64) -> Vec<Block> {
         let text = text_of(&l.spans);
         if let Some(Block::Para(p)) = out.last_mut() {
             let last = p.lines.last().unwrap();
-            let (r, prev, px) = (l.rect, last.rect, p.rect.x);
+            let (r, prev, px) = (seat(l.rect, l.rtl), seat(last.rect, l.rtl), seat(p.rect, l.rtl).x);
             let step = r.y - prev.y;
-            let right = high(edges.iter().filter(|o| (o.0 - px).abs() < 40.0).map(|o| o.1));
+            let right = high(edges[l.rtl as usize].iter().filter(|o| (o.0 - px).abs() < 40.0).map(|o| o.1));
             let full = prev.x + prev.w > right - ((right - px) * 0.15).max(40.0);
             let centered = (prev.x + prev.w / 2.0 - r.x - r.w / 2.0).abs() < 3.0 && (prev.x - r.x).abs() > 8.0;
-            if step > 0.0 && step < prev.h * 1.75 && (l.size - last.size).abs() < 1.0 && (full || centered) && (r.x - px).abs() < prev.h * 3.0 + if centered { 500.0 } else { 0.0 } && !BULLET.is_match(&text) {
+            if l.rtl == last.rtl && step > 0.0 && step < prev.h * 1.75 && (l.size - last.size).abs() < 1.0 && (full || centered) && (r.x - px).abs() < prev.h * 3.0 + if centered { 500.0 } else { 0.0 } && !BULLET.is_match(&text) {
                 let end = p.spans.last_mut().unwrap();
                 if hyphen(&end.text, &l.spans[0].text) { end.text.pop(); } else { end.text.push(' ') }
                 for (i, s) in l.spans.iter().enumerate() { let end = p.spans.last_mut().unwrap(); if i == 0 && same(&end.style, &s.style) { end.text += &s.text } else { p.spans.push(s.clone()) } }
                 let q = &mut p.rect;
-                let x = q.x.min(r.x);
-                q.w = (q.x + q.w).max(r.x + r.w) - x; q.x = x; q.h = r.y + r.h - q.y;
+                let x = q.x.min(l.rect.x);
+                q.w = (q.x + q.w).max(l.rect.x + l.rect.w) - x; q.x = x; q.h = r.y + r.h - q.y;
                 p.lines.push(l);
                 continue
             }
@@ -228,6 +247,8 @@ fn to_paras(items: Vec<Item>, width: f64) -> Vec<Block> {
     let (left, right) = (low(rects.iter().map(|r| r.x).chain([width])), high(rects.iter().map(|r| r.x + r.w).chain([0.0])));
     for b in &mut out { if let Block::Para(p) = b {
         let r = p.rect;
+        // Sağdan sola paragraf kendiliğinden sağa dayalıdır.
+        if p.rtl() { p.align = if (r.x + r.w / 2.0 - width / 2.0).abs() < 8.0 && right - r.x - r.w >= 20.0 { Align::Center } else if r.x - left < 3.0 && r.x + r.w < width * 0.55 { Align::Left } else { Align::Right }; continue }
         if r.x - left < 20.0 { continue }
         if (r.x + r.w / 2.0 - width / 2.0).abs() < 8.0 { p.align = Align::Center } else if right - r.x - r.w < 3.0 && r.x > width * 0.45 { p.align = Align::Right }
     } }

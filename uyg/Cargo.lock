@@ -2573,6 +2573,7 @@ dependencies = [
  "sha2",
  "subsetter",
  "ttf-parser",
+ "unicode-bidi",
  "unicode-general-category",
  "unicode-normalization",
  "ureq",

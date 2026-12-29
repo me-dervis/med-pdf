@@ -54,7 +54,7 @@ test('silinen sayfa dışarı verilen kopyada kalmaz; çizilemeyen sayfa boş ya
   expect(bytes.subarray(0, original.length).equals(Buffer.from(original))).toBe(false)
   expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1)
   await host('stop', id)
-  const failed = await host('preparePrint', id).then(() => '', (e: Error) => e.message)
+  const failed = await (process.platform === 'win32' ? host('preparePrint', id) : host('print', id, `${dir}/kagit.pdf`)).then(() => '', (e: Error) => e.message)
   expect(failed).toMatch(/yazdırma durduruldu/)
 })
 

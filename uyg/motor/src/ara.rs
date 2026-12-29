@@ -10,7 +10,7 @@ pub const MAX_HITS: usize = 2000;
 const NEAR: i64 = 10;
 /// JS'in `\s` ve `trim` ile boşluk saydığı harfler.
 pub fn blank(c: char) -> bool { matches!(c, '\u{9}'..='\u{d}' | ' ' | '\u{a0}' | '\u{1680}' | '\u{2000}'..='\u{200a}' | '\u{2028}' | '\u{2029}' | '\u{202f}' | '\u{205f}' | '\u{3000}' | '\u{feff}') }
-fn mark(c: char) -> bool { matches!(get_general_category(c), G::NonspacingMark | G::SpacingMark | G::EnclosingMark) }
+pub fn mark(c: char) -> bool { matches!(get_general_category(c), G::NonspacingMark | G::SpacingMark | G::EnclosingMark) }
 fn letter(c: Option<&u16>) -> bool {
     c.and_then(|&c| char::from_u32(c as u32)).is_some_and(|c| matches!(get_general_category(c), G::UppercaseLetter | G::LowercaseLetter | G::TitlecaseLetter | G::ModifierLetter | G::OtherLetter | G::DecimalNumber | G::LetterNumber | G::OtherNumber))
 }

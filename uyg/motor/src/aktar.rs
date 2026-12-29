@@ -87,6 +87,7 @@ pub fn xlsx(pages: &[Layout], comma: bool) -> Vec<u8> {
             Block::Image(_) => {}
         } }
         let mut o = format!("{XML}<worksheet xmlns=\"http://schemas.openxmlformats.org/spreadsheetml/2006/main\">");
+        if p.blocks.iter().any(|b| matches!(b, Block::Table(t) if t.rtl)) { o += "<sheetViews><sheetView rightToLeft=\"1\" workbookViewId=\"0\"/></sheetViews>" }
         if !wide.is_empty() { o += "<cols>"; for (i, w) in wide.iter().enumerate() { let _ = write!(o, "<col min=\"{0}\" max=\"{0}\" width=\"{w}\" customWidth=\"1\"/>", i + 1); } o += "</cols>" }
         o += "<sheetData>";
         for (y, r) in rows.iter().enumerate().filter(|(_, r)| !r.is_empty()) {
@@ -124,8 +125,8 @@ pub fn pptx(pages: &[Layout], backs: Vec<Vec<u8>>) -> Vec<u8> {
         let mut put = |[x, y, w, h]: [f64; 4], paras: String, one: bool| { id += 1; let _ = write!(texts, "<p:sp><p:nvSpPr><p:cNvPr id=\"{id}\" name=\"Yazı {id}\"/><p:cNvSpPr txBox=\"1\"/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x=\"{}\" y=\"{}\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom><a:noFill/></p:spPr><p:txBody><a:bodyPr wrap=\"{}\" lIns=\"0\" tIns=\"0\" rIns=\"0\" bIns=\"0\"><a:noAutofit/></a:bodyPr>{paras}</p:txBody></p:sp>", emu(x * k), emu(y * k), emu(w * k), emu(h * k), if one { "none" } else { "square" }); };
         let run = |s: &Span| format!("<a:r><a:rPr lang=\"tr-TR\" sz=\"{}\"{}{}><a:solidFill><a:srgbClr val=\"{}\"/></a:solidFill><a:latin typeface=\"Arial\"/></a:rPr><a:t>{}</a:t></a:r>", round(s.style.size * k * 100.0).clamp(100.0, 400_000.0), if s.style.bold { " b=\"1\"" } else { "" }, if s.style.italic { " i=\"1\"" } else { "" }, s.style.color, esc(&s.text));
         for b in &p.blocks { let r = b.rect(); match b {
-            Block::Para(q) => put([r.x, r.y, r.w * 1.04 + 4.0, r.h], format!("<a:p><a:pPr algn=\"{}\"/>{}</a:p>", match q.align { Align::Left => "l", Align::Center => "ctr", Align::Right => "r" }, q.spans.iter().map(run).collect::<String>()), q.lines.len() == 1),
-            Block::Table(t) => { let h = r.h / t.rows.len() as f64; for (y, row) in t.rows.iter().enumerate() { let mut x = r.x; for (i, c) in row.iter().enumerate() { let at = x; x += t.widths[i]; if !c.is_empty() { put([at, r.y + h * y as f64, t.widths[i], h], format!("<a:p>{}</a:p>", run(&Span { text: c.clone(), style: Style { size: (h * 0.7).min(11.0), bold: false, italic: false, color: "000000".into() } })), false) } } } }
+            Block::Para(q) => put([r.x, r.y, r.w * 1.04 + 4.0, r.h], format!("<a:p><a:pPr algn=\"{}\"{}/>{}</a:p>", match q.align { Align::Left => "l", Align::Center => "ctr", Align::Right => "r" }, if q.rtl() { " rtl=\"1\"" } else { "" }, q.spans.iter().map(run).collect::<String>()), q.lines.len() == 1),
+            Block::Table(t) => { let h = r.h / t.rows.len() as f64; for (y, row) in t.rows.iter().enumerate() { let mut x = if t.rtl { r.x + t.widths.iter().sum::<f64>() } else { r.x }; for (i, c) in row.iter().enumerate() { if t.rtl { x -= t.widths[i] } let at = x; if !t.rtl { x += t.widths[i] } if !c.is_empty() { put([at, r.y + h * y as f64, t.widths[i], h], format!("<a:p>{}{}</a:p>", if t.rtl { "<a:pPr algn=\"r\" rtl=\"1\"/>" } else { "" }, run(&Span { text: c.clone(), style: Style { size: (h * 0.7).min(11.0), bold: false, italic: false, color: "000000".into() } })), false) } } } }
             Block::Image(_) => {}
         } }
         format!("{XML}<p:sld {ns}>{}</p:sld>", tree(&format!("<p:pic><p:nvPicPr><p:cNvPr id=\"2\" name=\"Arka plan\"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr><p:blipFill><a:blip r:embed=\"r2\"/><a:stretch><a:fillRect/></a:stretch></p:blipFill><p:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{}\" cy=\"{}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></p:spPr></p:pic>{texts}", emu(p.width * k), emu(p.height * k))))
@@ -150,26 +151,29 @@ fn joined<T>(l: &[T], by: &str, f: impl Fn(&T) -> String) -> String { l.iter().m
 pub fn html(pages: &[Layout], title: &str) -> String {
     let span = |s: &Span| { let mut t = esc(&s.text); if s.style.bold { t = format!("<strong>{t}</strong>") } if s.style.italic { t = format!("<em>{t}</em>") } if s.style.color == "000000" { t } else { format!("<span style=\"color:#{}\">{t}</span>", s.style.color) } };
     let block = |b: &Block| match b {
-        Block::Para(p) => { let t = if p.level > 0 { format!("h{}", p.level) } else { "p".into() }; format!("<{t}{}>{}</{t}>", match p.align { Align::Left => "", Align::Center => " style=\"text-align:center\"", Align::Right => " style=\"text-align:right\"" }, trim(&joined(&p.spans, "", span))) }
-        Block::Table(t) => format!("<table>{}</table>", joined(&t.rows, "\n", |r| format!("<tr>{}</tr>", joined(r, "", |c| format!("<td>{}</td>", esc(c)))))),
+        Block::Para(p) => { let t = if p.level > 0 { format!("h{}", p.level) } else { "p".into() }; format!("<{t}{}{}>{}</{t}>", if p.rtl() { " dir=\"rtl\"" } else { "" }, match p.align { Align::Left if p.rtl() => " style=\"text-align:left\"", Align::Right if p.rtl() => "", Align::Left => "", Align::Center => " style=\"text-align:center\"", Align::Right => " style=\"text-align:right\"" }, trim(&joined(&p.spans, "", span))) }
+        Block::Table(t) => format!("<table{}>{}</table>", if t.rtl { " dir=\"rtl\"" } else { "" }, joined(&t.rows, "\n", |r| format!("<tr>{}</tr>", joined(r, "", |c| format!("<td>{}</td>", esc(c)))))),
         Block::Image(i) => format!("<img alt=\"\" width=\"{}\" src=\"data:image/png;base64,{}\">", round(i.rect.w * 4.0 / 3.0), STANDARD.encode(&i.png))
     };
     format!("<!doctype html>\n<html lang=\"tr\">\n<head>\n<meta charset=\"utf-8\">\n<title>{}</title>\n<style>body{{max-width:50rem;margin:2rem auto;padding:0 1rem;font:1rem/1.55 Arial,sans-serif}}table{{border-collapse:collapse;margin:1rem 0}}td{{border:1px solid #bbb;padding:.3rem .6rem;vertical-align:top}}img{{max-width:100%;height:auto}}section+section{{border-top:1px solid #ccc;margin-top:2rem;padding-top:1rem}}</style>\n</head>\n<body>\n{}\n</body>\n</html>\n", esc(title), joined(pages, "\n", |p| format!("<section>\n{}\n</section>", joined(&p.blocks, "\n", block))))
 }
 pub fn rtf(pages: &[Layout]) -> String {
     let t = |s: &str| s.chars().map(|c| match c as u32 { _ if matches!(c, '\\' | '{' | '}') => format!("\\{c}"), n if n < 128 => c.to_string(), _ => c.encode_utf16(&mut [0; 2]).iter().map(|u| format!("\\u{}?", *u as i16)).collect() }).collect::<String>();
+    // Word, `\\pard` ile yönü sıfırlamaz.
+    let turned = pages.iter().flat_map(|p| &p.blocks).any(|b| match b { Block::Para(q) => q.rtl(), Block::Table(q) => q.rtl, _ => false });
     let mut colors: Vec<String> = vec![];
     let mut body = String::new();
     for (i, p) in pages.iter().enumerate() {
         if i > 0 { body += "\\page\n" }
         for b in &p.blocks { let _ = match b {
             Block::Para(q) => {
-                let _ = write!(body, "\\pard{}\\sa120 ", match q.align { Align::Left => "\\ql", Align::Center => "\\qc", Align::Right => "\\qr" });
-                for s in &q.spans { let k = colors.iter().position(|c| *c == s.style.color).unwrap_or_else(|| { colors.push(s.style.color.clone()); colors.len() - 1 }); let _ = write!(body, "{{\\fs{}{}{}\\cf{} {}}}", round(s.style.size * 2.0), if s.style.bold { "\\b" } else { "" }, if s.style.italic { "\\i" } else { "" }, k + 1, t(&s.text)); }
+                let _ = write!(body, "\\pard{}{}\\sa120 ", if q.rtl() { "\\rtlpar" } else if turned { "\\ltrpar" } else { "" }, match q.align { Align::Left => "\\ql", Align::Center => "\\qc", Align::Right => "\\qr" });
+                for s in &q.spans { let k = colors.iter().position(|c| *c == s.style.color).unwrap_or_else(|| { colors.push(s.style.color.clone()); colors.len() - 1 }); let (z, b, i) = (round(s.style.size * 2.0), if s.style.bold { "\\b" } else { "" }, if s.style.italic { "\\i" } else { "" });
+                    for (rtl, x) in if s.text.chars().any(crate::yon::rtl) { crate::yon::runs(&s.text, q.rtl()) } else { vec![(false, s.text.clone())] } { let _ = if rtl { write!(body, "{{\\ltrch\\fs{z}{b}{i}\\rtlch\\af0\\afs{z}{}{}\\cf{} {}}}", b.replace("\\b", "\\ab"), i.replace("\\i", "\\ai"), k + 1, t(&x)) } else { write!(body, "{{\\fs{z}{b}{i}\\cf{} {}}}", k + 1, t(&x)) }; } }
                 write!(body, "\\par\n")
             }
             Block::Table(q) => {
-                for r in &q.rows { let mut x = 0.0; let _ = writeln!(body, "\\trowd\\trgaph60 {}\n{}\\row", q.widths.iter().map(|w| { x += w; format!("\\clbrdrt\\brdrs\\clbrdrl\\brdrs\\clbrdrb\\brdrs\\clbrdrr\\brdrs\\cellx{}", tw(x)) }).collect::<String>(), joined(r, " ", |c| format!("\\pard\\intbl\\fs20 {}\\cell", t(c)))); }
+                for r in &q.rows { let mut x = 0.0; let _ = writeln!(body, "\\trowd{}\\trgaph60 {}\n{}\\row", if q.rtl { "\\rtlrow" } else { "" }, q.widths.iter().map(|w| { x += w; format!("\\clbrdrt\\brdrs\\clbrdrl\\brdrs\\clbrdrb\\brdrs\\clbrdrr\\brdrs\\cellx{}", tw(x)) }).collect::<String>(), joined(r, " ", |c| if q.rtl { format!("\\pard\\rtlpar\\qr\\intbl\\fs20 {{\\rtlch\\af0\\afs20 {}}}\\cell", t(c)) } else { format!("\\pard\\intbl\\fs20 {}\\cell", t(c)) })); }
                 write!(body, "\\pard\\par\n")
             }
             Block::Image(q) => writeln!(body, "\\pard{{\\pict\\pngblip\\picw{}\\pich{}\\picwgoal{}\\pichgoal{}\n{}}}\\par", q.pw, q.ph, tw(q.rect.w), tw(q.rect.h), q.png.iter().map(|b| format!("{b:02x}")).collect::<String>())

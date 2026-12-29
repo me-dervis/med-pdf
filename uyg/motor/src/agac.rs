@@ -103,6 +103,8 @@ impl Agac {
         Some(Kutu { x: a.min(c), y: b.min(d), w: (c - a).abs(), h: (d - b).abs() })
     }
     pub fn crop(&self, p: ObjectId) -> Kutu { self.boxed(self.inherited(p, "CropBox")).or_else(|| self.boxed(self.inherited(p, "MediaBox"))).unwrap_or(Kutu { x: 0.0, y: 0.0, w: 612.0, h: 792.0 }) }
+    /// Sayfanın bütünü; kırpmadan önceki hâli.
+    pub fn sheet(&self, p: ObjectId) -> Kutu { self.boxed(self.inherited(p, "MediaBox")).unwrap_or(Kutu { x: 0.0, y: 0.0, w: 612.0, h: 792.0 }) }
     pub fn box_of(&self, p: ObjectId, k: &str) -> Kutu { self.boxed(self.get(self.page(p), k)).unwrap_or_else(|| self.crop(p)) }
     pub fn turn(&self, p: ObjectId) -> i32 { (num(self.inherited(p, "Rotate")).unwrap_or(0.0) as i32).rem_euclid(360) }
     /// Görünen sayfanın eni ve boyu.

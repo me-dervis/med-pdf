@@ -6,6 +6,7 @@ use crate::duzen::{png, trim};
 use crate::icerik::{FORM, IMAGE};
 use crate::onar::mended;
 use crate::pdfium::H;
+use crate::yon;
 use crate::resim::{self, Resim};
 use regex::Regex;
 use std::collections::{HashMap, HashSet};
@@ -22,7 +23,8 @@ pub struct Pic { pub r: Rect, pub data: Rc<Vec<u8>>, pub kind: &'static str, /**
 pub struct Seg { pub x: f64, pub right: f64, pub runs: Vec<Run>, pub pic: Option<Pic>, pub lead: f64 }
 #[derive(Clone, Debug)]
 pub struct Row { pub x: f64, pub right: f64, pub top: f64, pub bottom: f64, pub base: f64, pub size: f64, pub segs: Vec<Seg>, /// Madde işaretinden sonraki yazının yeri.
-    hang: Option<f64> }
+    hang: Option<f64>, /// Sağdan sola okunur.
+    pub rtl: bool }
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Side { Left, Center, Right, Both }
 #[derive(Clone, Debug)]
@@ -128,6 +130,8 @@ fn letters(d: &Belge, page: H, tp: H) -> Harfler {
         o.list.push(Ch { c: sign.or_else(|| char::from_u32(code)).unwrap_or('\u{fffd}'), x: q.x, r: q.x + q.w, top: q.y, bottom: q.y + q.h, base, size, font, bold: st.1 || (m.FPDFText_GetFontWeight)(tp, i) >= 600, italic: st.2, color, space: gap, math: is_math(&st.3, code), order: i as usize });
         gap = false;
     } }
+    let turn: HashMap<usize, (Rect, f64, bool)> = yon::lines(d, page, tp).lines.into_iter().flatten().map(|h| (h.id as usize, (h.rect, h.base(), h.gap))).collect();
+    if !turn.is_empty() { for c in &mut o.list { if let Some(&(r, base, gap)) = turn.get(&c.order) { *c = Ch { x: r.x, r: r.x + r.w, top: r.y, bottom: r.y + r.h, base, space: gap, ..c.clone() } } } }
     o
 }
 
@@ -232,6 +236,7 @@ fn to_rows(chars: &[Ch], bars: &[Bar]) -> Vec<Row> {
         }
     }
     let mut lift: HashMap<usize, i8> = HashMap::new();
+    let edge = (low(chars.iter().map(|c| c.x)), high(chars.iter().map(|c| c.r)));
     let mut order: Vec<usize> = (0..rows.len()).collect();
     order.sort_by(|a, b| cmp(rows[*a].size, rows[*b].size));
     for i in order {
@@ -249,11 +254,12 @@ fn to_rows(chars: &[Ch], bars: &[Bar]) -> Vec<Row> {
         list.sort_by(|a, b| cmp(a.x, b.x).then(a.order.cmp(&b.order)));
         let mut segs: Vec<Seg> = vec![];
         let mut whole = false;
+        let mut word = 0.0;
         let mut last: Option<&Ch> = None;
         for c in &list {
             let gap = last.map_or(0.0, |l| c.x - l.r);
             let item = segs.len() == 1 && gap > size * 0.6 && bulleted(&segs[0]);
-            if segs.is_empty() || item || gap > (size * 1.6).max(9.0) { segs.push(Seg { x: c.x, right: c.r, runs: vec![], pic: None, lead: 0.0 }); whole = false }
+            if segs.is_empty() || item || gap > (size * 1.6).max(9.0) { segs.push(Seg { x: c.x, right: c.r, runs: vec![], pic: None, lead: 0.0 }); whole = false; word = c.x }
             let s = segs.last_mut().unwrap();
             let under = bars.iter().any(|b| b.at > base && b.at < base + size * 0.28 && b.a < c.x + 1.5 && b.b > c.r - 1.5);
             let rise = lift.get(&c.order).copied().unwrap_or(0);
@@ -263,12 +269,24 @@ fn to_rows(chars: &[Ch], bars: &[Bar]) -> Vec<Row> {
                 Some(r) if like(r, &st) => { if space { r.text.push(' ') } r.text.push(c.c) }
                 r => { if let Some(r) = r && space { r.text.push(' ') } s.runs.push(st) }
             }
-            if space { whole = true }
+            if space { whole = true; word = c.x }
             if !whole { s.lead = c.r - s.x }
             s.right = s.right.max(c.r);
+            // Sağdan sola satırın ilk sözcüğü sağ uçtakidir.
+            if yon::rtl(c.c) { s.lead = s.right - word }
             last = Some(c);
         }
-        Row { x: segs[0].x, right: high(segs.iter().map(|s| s.right)), base, size, segs, top: low(list.iter().map(|c| c.top)), bottom: high(list.iter().map(|c| c.bottom)), hang: None }
+        let mut back = 0;
+        for s in &mut segs {
+            let seen: Vec<(usize, char)> = s.runs.iter().enumerate().flat_map(|(i, r)| r.text.chars().map(move |c| (i, c))).collect();
+            if !seen.iter().any(|t| yon::rtl(t.1)) { back -= seen.iter().any(|t| t.1.is_alphabetic()) as i32; continue }
+            let (rtl, said) = yon::read(&seen, |t| t.1, (s.x, s.right), edge);
+            back += if rtl { 1 } else { -1 };
+            let mut runs: Vec<Run> = vec![];
+            for ((i, _), c) in said { match runs.last_mut() { Some(r) if like(r, &s.runs[i]) => r.text.push(c), _ => runs.push(Run { text: c.into(), ..s.runs[i].clone() }) } }
+            s.runs = runs;
+        }
+        Row { rtl: back > 0, x: segs[0].x, right: high(segs.iter().map(|s| s.right)), base, size, segs, top: low(list.iter().map(|c| c.top)), bottom: high(list.iter().map(|c| c.bottom)), hang: None }
     }).collect();
     out.sort_by(|a, b| cmp(a.base, b.base).then(cmp(a.x, b.x)));
     out
@@ -299,6 +317,13 @@ fn to_texts(rows: &[Row], l: f64, r: f64, page: usize, kept: &HashSet<String>, u
     let wide = r - l;
     for row in rows {
         let mut line = row.clone();
+        // Sağdan sola satır aynadaki yeriyle ölçülür; Word'de de o paragrafın "solu" sağ kenardır.
+        if line.rtl {
+            let flip = |x: &mut f64, right: &mut f64| (*x, *right) = (l + r - *right, l + r - *x);
+            flip(&mut line.x, &mut line.right);
+            line.segs.reverse();
+            for s in &mut line.segs { flip(&mut s.x, &mut s.right) }
+        }
         // Madde işareti, ardındaki yazıyla aynı satırdır.
         if line.segs.len() > 1 && line.segs[0].pic.is_none() && line.segs[1].pic.is_none() && bulleted(&line.segs[0]) {
             let b = line.segs.remove(1);
@@ -348,7 +373,7 @@ fn to_texts(rows: &[Row], l: f64, r: f64, page: usize, kept: &HashSet<String>, u
             let indented = (line.x - inner).abs() > 4.0 && !centered && !(p.rows.len() == 1 && (line.x - prev.x).abs() < 4.0);
             let jump = p.rows.len() == 1 && (line.x - prev.x).abs() > 80.0 && !centered;
             let ruler = RULER.is_match(&row_text(&line)) || RULER.is_match(&row_text(prev));
-            if !ruler && step > 0.0 && step < line.size.max(prev.size) * 2.4 && step < pitch * 1.2 + 0.5 && (line.size - prev.size).abs() < 1.0 && (!fits || flows) && !indented && !jump && (heavy(&line) == heavy(prev) || starts_small(word) && (line.x - inner).abs() < 1.0) && !(MARK.is_match(&format!("{word} ")) && line.x <= p.rows[0].x + 2.0 && (line.x < inner - 2.0 || MARK.is_match(&said(&p.runs)))) {
+            if line.rtl == prev.rtl && !ruler && step > 0.0 && step < line.size.max(prev.size) * 2.4 && step < pitch * 1.2 + 0.5 && (line.size - prev.size).abs() < 1.0 && (!fits || flows) && !indented && !jump && (heavy(&line) == heavy(prev) || starts_small(word) && (line.x - inner).abs() < 1.0) && !(MARK.is_match(&format!("{word} ")) && line.x <= p.rows[0].x + 2.0 && (line.x < inner - 2.0 || MARK.is_match(&said(&p.runs)))) {
                 glue(&mut p.runs, &line.segs[0].runs, kept);
                 if p.pitch == 0.0 { p.pitch = step }
                 p.rows.push(line);
@@ -656,7 +681,7 @@ fn bare_of(d: &Belge, index: usize, only: bool) -> R<Bitmap> {
     }
     d.render_with(index, 2.0, View { bare: true, ..Default::default() }, |page| walk(d, d.objects(page), 0, only))
 }
-fn picture(s: Pic) -> Row { let r = s.r; Row { x: r.x, right: r.x + r.w, top: r.y, bottom: r.y + r.h, base: r.y + r.h, size: 10.0, segs: vec![Seg { x: r.x, right: r.x + r.w, runs: vec![], pic: Some(s), lead: r.w }], hang: None } }
+fn picture(s: Pic) -> Row { let r = s.r; Row { x: r.x, right: r.x + r.w, top: r.y, bottom: r.y + r.h, base: r.y + r.h, size: 10.0, segs: vec![Seg { x: r.x, right: r.x + r.w, runs: vec![], pic: Some(s), lead: r.w }], hang: None, rtl: false } }
 
 /// Gazete düzeni: iki sütunlu bölüm önce sol, sonra sağ sütun olarak okunur.
 fn columns(rows: &[Row], width: f64) -> Option<Vec<Row>> {
@@ -908,7 +933,7 @@ impl Sayfa<'_> {
             let mut text = space(to_texts(&own, c.0, c.1, self.page, self.kept, 0.0), own.first().map_or(0.0, |r| r.top));
             // Sağa dayalı sayı sütunu.
             let to_right = j > 0 && lines.iter().flatten().all(|r| r.segs.iter().all(|s| !on(s) || (s.right - c.1).abs() < 1.5)) && lines.iter().any(|q| q[0].segs.iter().any(|s| on(s) && s.x > c.0 + 3.0));
-            for t in &mut text { t.left = 0.0; t.first = 0.0; t.right = 0.0; t.align = if to_right { Side::Right } else if t.align == Side::Center && c.1 - c.0 > 60.0 { Side::Center } else { Side::Left } }
+            for t in &mut text { t.left = 0.0; t.first = 0.0; t.right = 0.0; t.align = if to_right && !t.rows[0].rtl { Side::Right } else if t.align == Side::Center && c.1 - c.0 > 60.0 { Side::Center } else { Side::Left } }
             let mid = !own.is_empty() && l.len() > own.len() && ((own[0].base + own[own.len() - 1].base) / 2.0 - (l[0].base + l[l.len() - 1].base) / 2.0).abs() < 2.0;
             cells.push(Cell { row: i, col: j, rows: 1, cols: 1, text: text.into_iter().map(Item::Text).collect(), inset: None, fill: None, valign: if mid { "center" } else { "top" }, sides: [line(above, l[0].base - l[0].size * 0.6, xs[j], xs[j + 1]), false, line(end(l) - 1.0, below, xs[j], xs[j + 1]), false] });
         } }

@@ -3,7 +3,7 @@ import { newDocument } from '../src/engine/appearance'
 import { loadPdfium, PdfDocument } from '../src/engine/pdf-document'
 import { readFile } from 'node:fs/promises'
 import { createRequire } from 'node:module'
-import { beginText, endText, popGraphicsState, pushGraphicsState, setFontAndSize, setTextMatrix, showText } from '@cantoo/pdf-lib'
+import { beginText, endText, popGraphicsState, pushGraphicsState, setFontAndSize, setLineWidth, setTextMatrix, showText } from '@cantoo/pdf-lib'
 import { modelOf, outLines, plainText } from '../src/shared/edit-model'
 import type { EditBlock, EditPage, Rect } from '../src/shared/types'
 import { imagesToPdf } from '../src/worker/jobs'
@@ -258,7 +258,8 @@ test('iki kez çizilmiş kalın yazının iki kopyası birlikte değişir; eksi 
 
 test('“Durdur” değişiklik belgeye işlenirken de çalışır; belge değişmez ve düzenlenmeye devam eder', async () => {
   const { doc, font } = await newDocument(false)
-  for (let i = 0; i < 1200; i++) doc.addPage([595, 842]).drawText(`Sayfa ${i + 1}`, { x: 70, y: 700, size: 20, font })
+  // Fazladan `Q` taşıyan sayfa dosyaya doğrudan yazılamaz; PDFium'a kalan bu iş, durdurmaya yetecek kadar sürer.
+  for (let i = 0; i < 1200; i++) { const p = doc.addPage([595, 842]); p.drawText(`Sayfa ${i + 1}`, { x: 70, y: 700, size: 20, font }); p.pushOperators(setLineWidth(2), popGraphicsState()) }
   await launch()
   const id = await openDoc(await file('uzun.pdf', await doc.save()))
   await words(id)

@@ -20,9 +20,9 @@ test('notlar: vurgu, çizim, yapışkan not, metin, damga; düzenle, taşı, sil
   await expect.poll(() => notes().count(), { timeout: 5000 }).toBe(0) // araç açıkken notlar tıklanmaz
   await button('Serbest çizim').click()
   await page.locator('.flyout').waitFor()
-  for (const [x, y] of [[0.3, 0.2], [0.3, 0.22]]) {
-    await page.mouse.move(...await at(x, y)); await page.mouse.down(); await page.mouse.move(...await at(x + 0.2, y + 0.03), { steps: 5 }); await page.mouse.up()
-  }
+  // İki çizgi bir saniye içinde art arda çizilirse tek not olur; yerler önceden bulunur ki yavaş makinede ara açılmasın.
+  const lines = await Promise.all([0.2, 0.22].map((y) => Promise.all([at(0.3, y), at(0.5, y + 0.03)])))
+  for (const [a, b] of lines) { await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move(...b, { steps: 2 }); await page.mouse.up() }
   await button('Yapışkan not').click()
   await page.mouse.click(...await at(0.7, 0.2))
   await page.getByLabel('Not yazısı').fill('Şu ölçüyü İğdır’a sor')

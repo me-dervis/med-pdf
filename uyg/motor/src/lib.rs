@@ -36,7 +36,7 @@ pub mod tarama;
 pub mod tel;
 pub mod ustveri; pub mod topla;
 pub mod word;
-pub mod yaz;
+pub mod yaz; pub mod yon;
 #[path = "../../../pas/src/resim.rs"]
 pub mod resim;
 pub mod ag_istek;

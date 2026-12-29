@@ -40,11 +40,12 @@ fn texts_of(env: &Env, file: &Path, cache: Option<&Path>) -> R<Vec<String>> {
     let s = fs::metadata(file).map_err(gone)?;
     if s.len() > MAX_SIZE { return fail("Dosya çok büyük.") }
     let time = s.modified().ok().and_then(|t| t.duration_since(UNIX_EPOCH).ok()).map_or(0.0, |d| d.as_secs_f64() * 1000.0);
-    let kept = cache.map(|c| c.join(format!("{}.json.gz", Sha256::digest(file.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())));
+    // Metnin çıkarılışı değişince sayı artırılır, eski kayıt kullanılmaz.
+    let kept = cache.map(|c| c.join(format!("{}.2.json.gz", Sha256::digest(file.to_string_lossy().as_bytes()).iter().map(|b| format!("{b:02x}")).collect::<String>())));
     // Yok ya da bozuksa yeniden okunur.
     if let Some(k) = kept.as_ref().and_then(|k| { let mut t = String::new(); flate2::read::GzDecoder::new(fs::File::open(k).ok()?).read_to_string(&mut t).ok()?; serde_json::from_str::<Kept>(&t).ok() }) && (k.time - time).abs() < 0.01 && k.size == s.len() { return Ok(k.pages) }
     let d = open(env.m, fs::read(file).map_err(gone)?, "")?;
-    let pages: Vec<String> = (0..d.page_count()).map(|i| d.with_text(i, |_, tp| Ok(String::from_utf16_lossy(&d.chars(tp)))).unwrap_or_default()).collect();
+    let pages: Vec<String> = (0..d.page_count()).map(|i| d.with_text(i, |page, tp| Ok(String::from_utf16_lossy(&d.chars(page, tp).0))).unwrap_or_default()).collect();
     let k = Kept { time, size: s.len(), pages };
     if let Some(f) = kept {
         // Saklanamaması aramayı durdurmaz.

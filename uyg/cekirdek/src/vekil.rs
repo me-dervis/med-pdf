@@ -123,6 +123,8 @@ mod tests {
         assert_eq!(split("https://a.b:81/x?y"), Some((true, "a.b".into())));
         assert_eq!(split("http://[::1]:5/").unwrap().1, "::1");
         assert!(for_url("http://127.0.0.1:9/").is_none() || std::env::var_os("ALL_PROXY").is_some());
+        // Bu bilgisayarın gerçek ayarı okunur; bulunan adres geçerli olmalı.
+        if let Some(p) = sistem::find("https://github.com/", true, "github.com") { assert!(Proxy::new(&p).is_ok(), "{p}") }
         assert_eq!(pick("vekil:8080", true).unwrap(), "http://vekil:8080");
         assert_eq!(pick("http=a:1;https=b:2", true).unwrap(), "http://b:2");
         assert_eq!(pick("http=a:1;https=b:2", false).unwrap(), "http://a:1");

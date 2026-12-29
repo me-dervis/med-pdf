@@ -36,7 +36,7 @@ impl Belge {
     pub fn bounds(&self, o: H) -> Option<Area> { four(self.m.FPDFPageObj_GetBounds, o).map(|[l, b, r, t]| Area { l, b, r, t }) }
     pub fn objects(&self, page: H) -> Vec<H> { unsafe { (0..(self.m.FPDFPage_CountObjects)(page)).map(|i| (self.m.FPDFPage_GetObject)(page, i)).collect() } }
     pub fn kind(&self, o: H) -> c_int { unsafe { (self.m.FPDFPageObj_GetType)(o) } }
-    fn mark_name(&self, o: H) -> String {
+    pub(crate) fn mark_name(&self, o: H) -> String {
         let m = self.m;
         for i in 0..unsafe { (m.FPDFPageObj_CountMarks)(o) } {
             let (mut b, mut n) = ([0u16; 64], 0);

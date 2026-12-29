@@ -463,7 +463,7 @@ function Run({ run, k }: { run: TextRun; k: number }) {
   }, [run, k, words])
   return (
     <span ref={el} style={{ left: run.x * k, top: run.y * k, fontSize: size, lineHeight: 1 }}>
-      {words ? words.map(({ word, spare }, i) => <i key={i} style={{ letterSpacing: spare / word.length }}>{word}</i>) : run.text}{' '}
+      {words ? words.map(({ word, spare }, i) => <i key={i} style={{ letterSpacing: spare / word.length }}>{word}</i>) : <bdi>{run.text}</bdi>}{' '}
     </span>
   )
 }

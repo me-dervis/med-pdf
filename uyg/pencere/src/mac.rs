@@ -64,7 +64,9 @@ extern "C-unwind" fn should_quit(_: &AnyObject, _: Sel, _: *mut AnyObject) -> us
     LATER
 }
 #[cfg(feature = "sinama")]
-pub fn terminate(h: &AppHandle) { let _ = h.run_on_main_thread(|| if let Some(m) = MainThreadMarker::new() { NSApplication::sharedApplication(m).terminate(None) }); }
+pub fn terminate(h: &AppHandle) { // Dock'taki gibi, pencere kitinin kendi işi bittikten sonra gelir; onun içinden çağrılırsa bekleyen işler hiç yapılmaz.
+    let _ = h.run_on_main_thread(|| if let Some(m) = MainThreadMarker::new() { unsafe { let _: () = msg_send![&*NSApplication::sharedApplication(m), performSelectorOnMainThread: sel!(terminate:), withObject: std::ptr::null::<AnyObject>(), waitUntilDone: false]; } });
+}
 
 /// Enter `default` düğmesine, Esc vazgeçmeye basar. İkisi aynı düğmeyse Enter hiçbir şey yapmaz; tehlikeli düğme yanlışlıkla seçilmez.
 fn alert(m: MainThreadMarker, warn: bool, message: &str, detail: &str, buttons: &[String], default: usize, cancel: usize) -> Retained<NSAlert> {

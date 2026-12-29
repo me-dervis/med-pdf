@@ -6,10 +6,10 @@ use std::collections::HashSet;
 #[derive(Default)]
 pub struct Usage<'a> { pub fonts: Vec<&'a Dictionary>, pub colors: Vec<String>, pub spots: Vec<String>, pub transparent: bool, pub images: Vec<&'a Dictionary>, pub ps: bool }
 impl Usage<'_> { pub fn has(&self, c: &str) -> bool { self.colors.iter().any(|x| x == c) } }
-enum Token { Op(String), Name(String), Other }
+pub enum Token { Op(String), Name(String), Other }
 fn space(c: u8) -> bool { matches!(c, 0 | 9 | 10 | 12 | 13 | 32) }
 fn delim(c: u8) -> bool { matches!(c, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%') }
-fn tokens(b: &[u8], mut f: impl FnMut(Token)) {
+pub fn tokens(b: &[u8], mut f: impl FnMut(Token)) {
     let mut i = 0;
     let word = |i: &mut usize| { let s = *i; while *i < b.len() && !space(b[*i]) && !delim(b[*i]) { *i += 1 } b[s..*i].iter().map(|c| *c as char).collect::<String>() };
     while i < b.len() {

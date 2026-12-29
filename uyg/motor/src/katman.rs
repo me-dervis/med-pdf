@@ -1,9 +1,14 @@
 //! Sayfaların üstüne serilecek katmanı küçük bir PDF olarak hazırlar. Koordinatlar sol üst kökenli ve noktadır.
-use crate::belge::{R, Rect, fail};
-use crate::tel::Bytes;
+use crate::agac::{Agac, Kutu, dict, n as name, nums, obj, packed, stream};
+use crate::belge::{PageSize, R, Rect, fail};
+use crate::tara::{Token, tokens};
+use crate::tel::{Bytes, Lay};
 use crate::yaz::{Color, Nesneler, Yazi, n, rgb};
+use lopdf::{Document, Object, ObjectId};
+use memchr::memmem::find;
+use regex::bytes::Regex;
 use serde::{Deserialize, Serialize};
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::fmt::Write;
 use unicode_normalization::UnicodeNormalization;
 
@@ -138,9 +143,139 @@ pub fn overlay(sheets: &[Sheet]) -> R<Vec<u8>> {
     }
     Ok(b.file())
 }
+fn shift(o: &mut Object, by: u32) {
+    match o { Object::Reference(id) => id.0 += by, Object::Array(a) => a.iter_mut().for_each(|x| shift(x, by)), Object::Dictionary(d) => d.iter_mut().for_each(|(_, x)| shift(x, by)), Object::Stream(s) => s.dict.iter_mut().for_each(|(_, x)| shift(x, by)), _ => {} }
+}
+/// İçeriğin ardında bıraktığı durum: başına `q` gerekiyor mu, sonuna kaç `Q` gerekiyor. Durumu değiştirip fazladan `Q` yazan içerik sarılamaz; yanıt boştur.
+fn wrap(b: &[u8]) -> Option<(bool, usize)> {
+    let (mut dirty, mut extra, mut deep) = (false, false, 0usize);
+    tokens(b, |t| if let Token::Op(o) = t { match &o[..] { "q" => deep += 1, "Q" => if deep > 0 { deep -= 1 } else { extra = true }, "BMC" | "BDC" | "EMC" | "MP" | "DP" | "Do" => {} _ => dirty |= deep == 0 } });
+    (!(dirty && extra)).then_some((dirty, deep + dirty as usize))
+}
+/// Katman belgesinin sayfalarını `a` içine Form XObject olarak taşır; yazı tipi ve resimler sayfalar arasında paylaşılır.
+fn forms(a: &mut Agac, layer: &[u8], touched: &mut BTreeSet<ObjectId>) -> Option<Vec<ObjectId>> {
+    let mut l = Agac { d: Document::load_mem(layer).ok()? };
+    let (mut out, by) = (vec![], a.d.max_id);
+    for p in l.pages() {
+        let [Object::Reference(c)] = l.contents(p)[..] else { return None };
+        if l.turn(p) != 0 || out.contains(&c) { return None }
+        let (b, res) = (l.crop(p), dict(l.inherited(p, "Resources")).cloned().unwrap_or_default());
+        let Object::Stream(s) = l.d.objects.get_mut(&c)? else { return None };
+        s.dict.extend(&obj([("Type", name("XObject")), ("Subtype", name("Form")), ("BBox", nums(&[b.x, b.y, b.x + b.w, b.y + b.h])), ("Matrix", nums(&[1.0, 0.0, 0.0, 1.0, -b.x, -b.y])), ("Resources", res.into())]));
+        out.push(c);
+    }
+    for (id, mut o) in l.d.objects {
+        if dict(&o).is_some_and(|d| d.get(b"Type").and_then(Object::as_name).is_ok_and(|t| [&b"Page"[..], b"Pages", b"Catalog"].contains(&t))) { continue }
+        shift(&mut o, by);
+        let id = (id.0 + by, id.1);
+        a.d.max_id = a.d.max_id.max(id.0);
+        a.d.objects.insert(id, o);
+        touched.insert(id);
+    }
+    Some(out.into_iter().map(|c| (c.0 + by, c.1)).collect())
+}
+/// Sonuna yazılacak belge. Şifreli olanın içeriği çözülmüş gelir; anahtarı değiştirecek bir eksiği varsa yanıt boştur.
+fn grab(pdf: &[u8], password: &str, tag: &str) -> Option<Agac> {
+    let mut d = if password.is_empty() { Document::load_mem(pdf) } else { Document::load_mem_with_password(pdf, password) }.ok().filter(|d| d.catalog().is_ok() && !d.trailer.has(b"Encrypt"))?;
+    if let Some(s) = &d.encryption_state { d.trailer.get(b"ID").ok()?; let id = s.encrypt_object_id()?; d.trailer.set("Encrypt", Object::Reference(id)) }
+    tag.bytes().all(|c| c.is_ascii_alphanumeric()).then_some(Agac { d })
+}
+/// Yeni ve değişen nesneleri belgenin sonuna yazar; şifreli belgede aynı anahtarla şifrelenirler.
+fn seal(pdf: &[u8], mut a: Agac, touched: &BTreeSet<ObjectId>) -> Option<Vec<u8>> {
+    if let Some(s) = a.d.encryption_state.take() { for id in touched { lopdf::encryption::encrypt_object(&s, *id, a.d.objects.get_mut(id)?).ok()? } }
+    let new = Nesneler::after(a.d.max_id as usize);
+    crate::imzala::add(pdf, &a, new, touched).ok()
+}
+fn bodies(a: &Agac, c: &[Object]) -> Option<Vec<Vec<u8>>> { c.iter().map(|o| stream(a.at(o))?.get_plain_content_with_limit(1 << 30).ok()).collect() }
+/// Katmanları belgenin sonuna doğrudan yazar; özgün baytlar değişmez. `sizes`: PDFium'un bildirdiği sayfa boyları. PDFium'a bırakılması gereken sayfalar da döner; belge uygun değilse yanıt boştur.
+pub fn lay(pdf: &[u8], password: &str, layer: &[u8], tag: &str, under: bool, pages: &[Lay], sizes: &[PageSize]) -> Option<(Vec<u8>, Vec<Lay>)> {
+    let mut a = grab(pdf, password, tag)?;
+    let ids = a.pages();
+    if ids.len() != sizes.len() || pages.iter().any(|l| l.page >= ids.len()) { return None }
+    let (mut touched, mut rest) = (BTreeSet::new(), vec![]);
+    let forms = forms(&mut a, layer, &mut touched)?;
+    let mut ready: HashMap<String, Object> = HashMap::new();
+    let mut put = |a: &mut Agac, touched: &mut BTreeSet<ObjectId>, ops: String| ready.entry(ops).or_insert_with_key(|ops| { let o = a.add(packed(obj([]), ops.as_bytes())); touched.extend(o.as_reference()); o }).clone();
+    for l in pages {
+        let (p, form) = (ids[l.page], *forms.get(l.source)?);
+        let mut c = a.contents(p);
+        let Some((at, dirty, close)) = (|| {
+            let body = bodies(&a, &c)?;
+            // Alta konan katman, en alttaki arka planların üstüne gelir. Arka plan başka içerikle aynı akıştaysa yerini PDFium bulur.
+            let ground = |b: &&Vec<u8>| ["/MEDPDF_background BMC", "/MEDPDF_renk BMC"].iter().any(|t| b.starts_with(t.as_bytes())) && find(b, b"EMC").is_some_and(|i| b[i + 3..].trim_ascii().is_empty());
+            let at = if tag == "background" { 0 } else { body.iter().take_while(ground).count() };
+            if !under { let (dirty, close) = wrap(&body[at..].join(&b'\n'))?; return Some((at, dirty, close)) }
+            (tag == "background" || !body[at..].iter().any(|b| find(b, b"/MEDPDF_background").or(find(b, b"/MEDPDF_renk")).is_some())).then_some((at, false, 0))
+        })() else { rest.push(l.clone()); continue };
+        // PDFium'un gördüğü sayfa: kırpma kutusunun sayfa sınırı içinde kalan bölümü.
+        let (m, k, turn) = (a.sheet(p), a.crop(p), a.turn(p));
+        let (x, y) = (k.x.max(m.x), k.y.max(m.y));
+        let b = Kutu { x, y, w: (k.x + k.w).min(m.x + m.w) - x, h: (k.y + k.h).min(m.y + m.h) - y };
+        let (w, h) = if turn % 180 != 0 { (b.h, b.w) } else { (b.w, b.h) };
+        if turn % 90 != 0 || (w - sizes[l.page].width).abs() > 0.01 || (h - sizes[l.page].height).abs() > 0.01 { rest.push(l.clone()); continue }
+        let to = match turn { 90 => [0.0, 1.0, -1.0, 0.0, b.x + b.w, b.y], 180 => [-1.0, 0.0, 0.0, -1.0, b.x + b.w, b.y + b.h], 270 => [0.0, -1.0, 1.0, 0.0, b.x, b.y + b.h], _ => [1.0, 0.0, 0.0, 1.0, b.x, b.y] };
+        // Kaynaklar başka sayfayla paylaşılıyor olabilir; sayfaya kendi kopyası yazılır.
+        let mut res = dict(a.inherited(p, "Resources")).cloned().unwrap_or_default();
+        let mut own = a.dict(&res, "XObject").cloned().unwrap_or_default();
+        let key = (0..).map(|i| format!("MED{i}")).find(|k| !own.has(k.as_bytes()))?;
+        own.set(key.clone(), Object::Reference(form));
+        res.set("XObject", own);
+        // Her parça ayrı akıştadır: katman sonradan kaldırılınca PDFium yalnızca onun akışını yeniden yazar.
+        let look = put(&mut a, &mut touched, format!("/MEDPDF_{tag} BMC\nq {} cm /{key} Do Q\nEMC\n", to.map(n).join(" ")));
+        if dirty { c.insert(at, put(&mut a, &mut touched, "q\n".into())) }
+        if close > 0 { c.push(put(&mut a, &mut touched, "Q\n".repeat(close))) }
+        c.insert(if under { at } else { c.len() }, look);
+        let page = a.page_mut(p);
+        page.set("Resources", res);
+        page.set("Contents", c);
+        touched.insert(p);
+    }
+    Some((seal(pdf, a, &touched)?, rest))
+}
+/// Katmanları sayfalardan çıkarır; yeni sürüm (hiç katman bulunmadıysa boş) ve PDFium'a bırakılan sayfalar döner. Belge uygun değilse yanıt boştur.
+pub fn lift(pdf: &[u8], password: &str, tag: &str, pages: &[usize], count: usize) -> Option<(Option<Vec<u8>>, Vec<usize>)> {
+    let mut a = grab(pdf, password, tag)?;
+    let ids = a.pages();
+    if ids.len() != count || pages.iter().any(|p| *p >= count) { return None }
+    // Hem buradan hem PDFium'dan çıkan yazılış: im, kendi içinde kapanan çizim, im sonu.
+    let look = Regex::new(&format!(r"/MEDPDF_{tag} BMC\s+(?:q\s+(?:(?:[-+.\d]+\s+)+(?:cm|w|J|j|M|g|G|rg|RG)\s+|/\w+\s+gs\s+)*/[^\s/<>\[\](){{}}%]+\s+Do\s+Q\s+)+EMC(?:\s+|$)")).ok()?;
+    let used = Regex::new(r"/([^\s/<>\[\](){}%]+)\s+Do\s").ok()?;
+    let mark = format!("MEDPDF_{tag}");
+    let (mut touched, mut rest) = (BTreeSet::new(), vec![]);
+    for &i in pages {
+        let p = ids[i];
+        let c = a.contents(p);
+        let Some(mut body) = bodies(&a, &c) else { rest.push(i); continue };
+        if !body.iter().any(|b| find(b, mark.as_bytes()).is_some()) { continue }
+        let (mut names, mut left) = (BTreeSet::new(), vec![]);
+        for (o, b) in c.into_iter().zip(&mut body) {
+            if !look.is_match(b) { left.push((o, None)); continue }
+            for m in look.find_iter(b) { names.extend(used.captures_iter(m.as_bytes()).map(|x| x[1].to_vec())) }
+            *b = look.replace_all(b, &b""[..]).into_owned();
+            // Geriye yalnızca kendi içinde kapanan durum komutları kaldıysa akış da gider.
+            let (mut idle, mut deep) = (true, 0);
+            tokens(b, |t| if let Token::Op(o) = t { match &o[..] { "q" => deep += 1, "Q" => { deep -= 1; idle &= deep >= 0 } "cm" | "w" | "J" | "j" | "gs" => idle &= deep > 0, _ => idle = false } });
+            if idle && deep == 0 { b.clear() } else { left.push((o, Some(b.clone()))) }
+        }
+        if body.iter().any(|b| find(b, mark.as_bytes()).is_some()) { rest.push(i); continue }
+        let c: Vec<Object> = left.into_iter().map(|(o, new)| match new { Some(b) => { let o = a.add(packed(obj([]), b)); touched.extend(o.as_reference()); o } None => o }).collect();
+        let mut res = dict(a.inherited(p, "Resources")).cloned().unwrap_or_default();
+        if let Some(mut own) = a.dict(&res, "XObject").cloned() {
+            names.retain(|k| !body.iter().any(|b| used.captures_iter(b).any(|x| x[1] == k[..])));
+            for k in &names { own.remove(k); }
+            res.set("XObject", own);
+        }
+        let page = a.page_mut(p);
+        if !names.is_empty() { page.set("Resources", res) }
+        page.set("Contents", c);
+        touched.insert(p);
+    }
+    Some((if touched.is_empty() { None } else { Some(seal(pdf, a, &touched)?) }, rest))
+}
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::oku::Dosya;
     /// 4x2 noktalık, yönü yazılı JPEG başlığı.
     fn photo(turn: u8, little: bool) -> Vec<u8> {
         let tiff: Vec<u8> = if little { [b"II*\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".as_slice(), &[turn, 0, 0, 0, 0, 0, 0, 0]].concat() } else { [b"MM\0*\0\0\0\x08\0\x01\x01\x12\0\x03\0\0\0\x01".as_slice(), &[0, turn, 0, 0, 0, 0, 0, 0]].concat() };
@@ -158,5 +293,101 @@ mod tests {
         } }
         assert_eq!(jpeg_size(&photo(9, true)).unwrap().4, 1);
         assert_eq!(jpeg_size(&[b"\xff\xd8\xff\xe1\0\x0aExif\0\0II".as_slice(), &photo(1, true)[2..]].concat()).unwrap().4, 1);
+    }
+    /// Çok sayfaya konan üstbilgi, PDFium sayfa sayfa yazmadan tek seferde eklenir.
+    #[test]
+    fn layers_land_on_many_pages_in_one_go() {
+        let mut o = Nesneler::default();
+        let shared = o.add("<</ProcSet[/PDF]>>");
+        let bodies = ["1 0 0 1 5 9 cm (Q) Tj", "q 1 0 0 rg 0 0 9 9 re f Q", "q q 2 0 0 2 0 0 cm", "1 g Q 0 g"].map(|b| o.packed("", b.as_bytes()));
+        let tree = o.len() + 41;
+        let kids: String = (0..40).map(|i| format!("{} 0 R ", o.add(format!("<</Type/Page/Parent {tree} 0 R/Contents {} 0 R{}>>", bodies[i % 4], if i == 5 { "/Rotate 90/CropBox[10 20 110 900]" } else { "" })))).collect();
+        o.add(format!("<</Type/Pages/Count 40/Resources {shared} 0 R/MediaBox[0 0 200 300]/Kids[{kids}]>>"));
+        let root = o.add(format!("<</Type/Catalog/Pages {tree} 0 R>>"));
+        let pdf = o.file(root);
+        let sizes: Vec<PageSize> = (0..40).map(|i| if i == 5 { PageSize { width: 280.0, height: 100.0 } } else { PageSize { width: 200.0, height: 300.0 } }).collect();
+        let text = |t: String| Item::Text { text: t, x: 20.0, y: 20.0, size: 9.0, color: None, opacity: None, angle: None, align: None, bold: false, hidden: false, width: None };
+        let sheets: Vec<Sheet> = sizes.iter().enumerate().map(|(i, s)| Sheet { w: s.width, h: s.height, items: vec![text(format!("Sayfa {i}"))] }).collect();
+        let pages: Vec<Lay> = (0..40).map(|i| Lay { page: i, source: i }).collect();
+        let put = |pdf: &[u8], tag: &str, under: bool| lay(pdf, "", &overlay(&sheets).ok().unwrap(), tag, under, &pages, &sizes).unwrap();
+        let read = |b: &[u8]| { let a = Dosya::scan(b).unwrap().tree().unwrap(); let c: Vec<Vec<String>> = a.pages().iter().map(|p| a.contents(*p).iter().map(|o| String::from_utf8(crate::agac::decoded(stream(a.at(o)).unwrap())).unwrap()).collect()).collect(); (a, c) };
+
+        let (out, rest) = put(&pdf, "headfoot", false);
+        // Belge `%%EOF` ile, satır sonu olmadan biter; eklenenler yeni satırda başlar.
+        assert!(out.starts_with(&pdf) && pdf.ends_with(b"%%EOF") && out[pdf.len()] == b'\n');
+        // Yalnızca durumu bozup fazladan Q yazan sayfalar PDFium'a kalır.
+        assert_eq!(rest.iter().map(|l| l.page).collect::<Vec<_>>(), (0..40).filter(|i| i % 4 == 3).collect::<Vec<_>>());
+        let (a, c) = read(&out);
+        let look = "/MEDPDF_headfoot BMC\nq 1 0 0 1 0 0 cm /MED0 Do Q\nEMC\n";
+        assert_eq!(c[0], ["q\n", "1 0 0 1 5 9 cm (Q) Tj", "Q\n", look]);
+        assert_eq!(c[1], ["q 1 0 0 rg 0 0 9 9 re f Q", look]);
+        assert_eq!(c[2], ["q q 2 0 0 2 0 0 cm", "Q\nQ\n", look]);
+        assert_eq!(c[3].len(), 1);
+        assert!(c[5][1].contains("q 0 1 -1 0 110 20 cm"), "{}", c[5][1]);
+        // Yazı tipi bir kez gömülür, ortak kaynaklar değişmez, her sayfa yalnızca kendi katmanını taşır.
+        assert_eq!(a.d.objects.values().filter(|o| dict(o).is_some_and(|d| d.has(b"FontFile2"))).count(), 1);
+        assert!(!a.d.get_dictionary((shared as u32, 0)).unwrap().has(b"XObject"));
+        let used: BTreeSet<ObjectId> = a.pages().iter().filter_map(|p| { let x = a.dict(dict(a.inherited(*p, "Resources"))?, "XObject")?; assert_eq!(x.len(), 1); x.get(b"MED0").ok()?.as_reference().ok() }).collect();
+        assert_eq!(used.len(), 30);
+
+        // Alta konan katman arka planın üstünde, sayfanın altında kalır.
+        let (ground, _) = put(&out, "background", true);
+        let (both, rest) = put(&ground, "watermark", true);
+        assert!(rest.is_empty());
+        let c = &read(&both).1[1];
+        assert!(c[0].starts_with("/MEDPDF_background BMC") && c[1].starts_with("/MEDPDF_watermark BMC") && c[2].starts_with("q 1 0 0 rg") && c[3] == look, "{c:?}");
+    
+        // Kaldırılan katman ardında yazısını bırakmaz, ötekilere dokunmaz.
+        let all: Vec<usize> = (0..40).collect();
+        let (gone, rest) = lift(&both, "", "headfoot", &all, 40).unwrap();
+        let gone = gone.unwrap();
+        assert!(rest.is_empty() && gone.starts_with(&both));
+        let (a, c) = read(&gone);
+        assert_eq!(c[0][2..], ["q\n", "1 0 0 1 5 9 cm (Q) Tj", "Q\n"]);
+        assert!(c[1].len() == 3 && c[1][1].starts_with("/MEDPDF_watermark BMC"));
+        let own = a.dict(dict(a.inherited(a.pages()[1], "Resources")).unwrap(), "XObject").unwrap();
+        assert!(own.len() == 2 && !own.has(b"MED0"));
+        assert!(lift(&gone, "", "headfoot", &all, 40).unwrap() == (None, vec![]));
+        // Eski sürümün PDFium'a yazdırdığı biçimler: ayrı akışta ve sayfa içeriğiyle aynı akışta.
+        let old = |body: &str| { let mut o = Nesneler::default(); let c = o.packed("", body.as_bytes()); o.add(format!("<</Type/Page/Parent 3 0 R/MediaBox[0 0 9 9]/Contents {c} 0 R/Resources<</XObject<</FXX1 1 0 R/Im0 1 0 R>>>>>>")); o.add("<</Type/Pages/Count 1/Kids[2 0 R]>>"); let r = o.add("<</Type/Catalog/Pages 3 0 R>>"); lift(&o.file(r), "", "headfoot", &[0], 1).unwrap() };
+        let own = "q\n1.5 0 0 1.5 -7 -8 cm\n1 w 0 J 0 j\n/FXE1 gs /MEDPDF_headfoot BMC\nq 1 0 0 .99999994 0 0 cm /FXX1 Do Q\nEMC\n";
+        assert!(read(&old(&format!("{own}Q\n")).0.unwrap()).1[0].is_empty());
+        let (a, c) = read(&old(&format!("{own}q /Im0 Do Q\nQ\n")).0.unwrap());
+        assert_eq!(c[0], ["q\n1.5 0 0 1.5 -7 -8 cm\n1 w 0 J 0 j\n/FXE1 gs q /Im0 Do Q\nQ\n"]);
+        assert!(!a.dict(dict(a.inherited(a.pages()[0], "Resources")).unwrap(), "XObject").unwrap().has(b"FXX1"));
+        // Tanınmayan biçim PDFium'a kalır.
+        assert_eq!(old("/MEDPDF_headfoot BMC 0 0 1 1 re f EMC"), (None, vec![0]));
+    }
+    /// Şifreli belgede eklenenler aynı anahtarla şifrelenir; parola ve koruma olduğu gibi kalır.
+    #[test]
+    fn layers_stay_encrypted() {
+        let mut o = Nesneler::default();
+        let c = o.packed("", b"q Q");
+        o.add(format!("<</Type/Page/Parent 3 0 R/MediaBox[0 0 200 300]/Contents {c} 0 R/LastModified(D:2026)>>"));
+        o.add("<</Type/Pages/Count 1/Kids[2 0 R]>>");
+        let root = o.add("<</Type/Catalog/Pages 3 0 R>>");
+        let mut d = Document::load_mem(&o.file(root)).unwrap();
+        let bare = |d: &mut Document| { let mut b = vec![]; d.save_to(&mut b).unwrap(); b };
+        d.trailer.set("ID", Object::Array(vec![crate::agac::ascii("bir"), crate::agac::ascii("iki")]));
+        let state = lopdf::EncryptionState::try_from(lopdf::EncryptionVersion::V2 { document: &d, owner_password: "sahip", user_password: "okur", key_length: 128, permissions: lopdf::Permissions::PRINTABLE }).unwrap();
+        d.encrypt(&state).unwrap();
+        let pdf = bare(&mut d);
+        let text = Item::Text { text: "Sayfa".into(), x: 20.0, y: 20.0, size: 9.0, color: None, opacity: None, angle: None, align: None, bold: false, hidden: false, width: None };
+        let layer = overlay(&[Sheet { w: 200.0, h: 300.0, items: vec![text] }]).ok().unwrap();
+        let sizes = [PageSize { width: 200.0, height: 300.0 }];
+        for word in ["okur", "sahip"] {
+            let put = lay(&pdf, word, &layer, "headfoot", false, &[Lay { page: 0, source: 0 }], &sizes).unwrap().0;
+            assert!(put.starts_with(&pdf) && find(&put, b"CIDInit").is_none(), "yazı tipi açıkta");
+            assert!(Document::load_mem(&put).is_ok_and(|d| d.trailer.has(b"Encrypt")));
+            for other in ["okur", "sahip"] {
+                let a = grab(&put, other, "headfoot").unwrap();
+                let p = a.pages()[0];
+                assert_eq!(bodies(&a, &a.contents(p)).unwrap()[1], b"/MEDPDF_headfoot BMC\nq 1 0 0 1 0 0 cm /MED0 Do Q\nEMC\n");
+                assert_eq!(a.page(p).get(b"LastModified").unwrap().as_str().unwrap(), b"D:2026");
+            }
+            let gone = lift(&put, word, "headfoot", &[0], 1).unwrap().0.unwrap();
+            assert_eq!(bodies(&grab(&gone, word, "x").unwrap(), &grab(&gone, word, "x").unwrap().contents((2, 0))).unwrap(), [b"q Q"]);
+        }
+        assert!(lay(&pdf, "yanlış", &layer, "headfoot", false, &[Lay { page: 0, source: 0 }], &sizes).is_none());
     }
 }

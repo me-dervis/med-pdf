@@ -75,7 +75,7 @@ fn mend(sheets: &mut [Sheet], starts: &HashSet<usize>) {
         let (end, go) = (&a.rows[a.rows.len() - 1], &b.rows[0]);
         let full = end.right + go.segs[0].lead + go.size * 0.22 >= p.right - 1.0;
         let bold = |t: &Text| t.runs.iter().all(|r| r.bold);
-        if !full || b.first > 3.0 || (b.left - a.left).abs() > 3.0 || (end.size - go.size).abs() >= 1.0 || bold(a) != bold(b) { continue }
+        if !full || end.rtl != go.rtl || b.first > 3.0 || (b.left - a.left).abs() > 3.0 || (end.size - go.size).abs() >= 1.0 || bold(a) != bold(b) { continue }
         let Item::Text(b) = s.items.remove(0) else { continue };
         let last = a.runs.last_mut().unwrap();
         if !last.text.ends_with(['-', '–', '/']) { last.text.push(' ') }
@@ -138,9 +138,16 @@ fn breaks(sheets: &mut [Sheet], starts: &HashSet<usize>) -> HashSet<usize> {
     out
 }
 
-fn run(r: &Run) -> String {
+fn run(r: &Run, base: bool) -> String {
+    // Word harf harf yön aramaz: sağdan sola parça ayrı yazılır ve öyle işaretlenir.
+    if !r.text.chars().any(crate::yon::rtl) { return piece(r, false) }
+    crate::yon::runs(&r.text, base).into_iter().map(|(rtl, text)| piece(&Run { text, ..r.clone() }, rtl)).collect()
+}
+fn piece(r: &Run, rtl: bool) -> String {
     let f = esc(&r.font);
-    let props = format!("<w:rPr><w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:eastAsia=\"{f}\" w:cs=\"{f}\"/>{}{}{}<w:sz w:val=\"{}\"/>{}{}</w:rPr>", if r.bold { "<w:b/>" } else { "" }, if r.italic { "<w:i/>" } else { "" }, if &*r.color != "000000" { format!("<w:color w:val=\"{}\"/>", r.color) } else { String::new() }, crate::belge::round(r.size * 2.0).max(2.0), if r.under { "<w:u w:val=\"single\"/>" } else { "" }, match r.rise { 0 => "", 1 => "<w:vertAlign w:val=\"superscript\"/>", _ => "<w:vertAlign w:val=\"subscript\"/>" });
+    let cs = |s: &'static str| if rtl { s } else { "" };
+    let size = crate::belge::round(r.size * 2.0).max(2.0);
+    let props = format!("<w:rPr><w:rFonts w:ascii=\"{f}\" w:hAnsi=\"{f}\" w:eastAsia=\"{f}\" w:cs=\"{f}\"/>{}{}{}{}{}<w:sz w:val=\"{size}\"/>{}{}{}{}</w:rPr>", if r.bold { "<w:b/>" } else { "" }, if r.bold { cs("<w:bCs/>") } else { "" }, if r.italic { "<w:i/>" } else { "" }, if r.italic { cs("<w:iCs/>") } else { "" }, if &*r.color != "000000" { format!("<w:color w:val=\"{}\"/>", r.color) } else { String::new() }, if rtl { format!("<w:szCs w:val=\"{size}\"/>") } else { String::new() }, if r.under { "<w:u w:val=\"single\"/>" } else { "" }, match r.rise { 0 => "", 1 => "<w:vertAlign w:val=\"superscript\"/>", _ => "<w:vertAlign w:val=\"subscript\"/>" }, cs("<w:rtl/>"));
     let mut o = String::new();
     for (i, t) in r.text.split('\t').enumerate() {
         if i > 0 { let _ = write!(o, "<w:r>{props}<w:tab/></w:r>"); }
@@ -148,7 +155,7 @@ fn run(r: &Run) -> String {
     }
     o
 }
-fn runs(l: &[Run]) -> String { l.iter().map(run).collect() }
+fn runs(l: &[Run], base: bool) -> String { l.iter().map(|r| run(r, base)).collect() }
 const TAB: &str = "<w:r><w:tab/></w:r>";
 const BREAK: &str = "<w:pageBreakBefore/>";
 /// Görünmeyecek kadar alçak satır.
@@ -171,7 +178,7 @@ impl Yazar {
         let (w, h, id) = (emu(p.r.w), emu(p.r.h), self.media.len());
         format!("<w:r><w:drawing><wp:anchor distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\" simplePos=\"0\" relativeHeight=\"{id}\" behindDoc=\"1\" locked=\"0\" layoutInCell=\"1\" allowOverlap=\"1\"><wp:simplePos x=\"0\" y=\"0\"/><wp:positionH relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionH><wp:positionV relativeFrom=\"page\"><wp:posOffset>{}</wp:posOffset></wp:positionV><wp:extent cx=\"{w}\" cy=\"{h}\"/><wp:wrapNone/><wp:docPr id=\"{id}\" name=\"Zemin {id}\"/><a:graphic><a:graphicData uri=\"http://schemas.openxmlformats.org/drawingml/2006/picture\">{}</a:graphicData></a:graphic></wp:anchor></w:drawing></w:r>", emu(p.r.x), emu(p.r.y), pic(id, &format!("i{id}"), w, h))
     }
-    fn pieces(&mut self, segs: &[Seg], room: f64) -> String { segs.iter().map(|s| match &s.pic { Some(p) => self.image(p, room), None => runs(&s.runs) }).collect::<Vec<_>>().join(TAB) }
+    fn pieces(&mut self, segs: &[Seg], room: f64, base: bool) -> String { segs.iter().map(|s| match &s.pic { Some(p) => self.image(p, room), None => runs(&s.runs, base) }).collect::<Vec<_>>().join(TAB) }
     /// `room`: yazının sığdığı genişlik.
     fn text(&mut self, t: &Text, room: f64, first: bool, section: &str) -> String {
         let size = t.rows[0].size;
@@ -186,6 +193,7 @@ impl Yazar {
         if first { o += BREAK }
         if let Some(f) = &t.fill { let _ = write!(o, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{f}\"/>"); }
         if !tabs.is_empty() { let _ = write!(o, "<w:tabs>{tabs}</w:tabs>"); }
+        if t.rows[0].rtl { o += "<w:bidi/>" }
         let _ = write!(o, "<w:spacing w:before=\"{}\" w:after=\"{}\" {line}/>", tw(t.before), tw(t.after));
         if left != 0 || start != 0 || t.right.abs() > 1.0 {
             let _ = write!(o, "<w:ind w:left=\"{left}\"");
@@ -195,7 +203,7 @@ impl Yazar {
         }
         match t.align { Side::Left => {} a => { let _ = write!(o, "<w:jc w:val=\"{}\"/>", match a { Side::Center => "center", Side::Right => "right", _ => "both" }); } }
         o += section; o += "</w:pPr>";
-        match &t.segs { Some(s) => o += &self.pieces(s, room), None => { o += &runs(&t.runs); if let Some(l) = &t.leader { o += TAB; o += &runs(l) } } }
+        match &t.segs { Some(s) => o += &self.pieces(s, room, t.rows[0].rtl), None => { o += &runs(&t.runs, t.rows[0].rtl); if let Some(l) = &t.leader { o += TAB; o += &runs(l, t.rows[0].rtl) } } }
         o + "</w:p>"
     }
     fn table(&mut self, g: &Grid) -> String {
@@ -279,13 +287,13 @@ fn strip(sheets: &[Sheet], c: &Section, foot: bool) -> String {
                     if n.at >= at && n.at < at + t.len() {
                         let k = n.at - at;
                         let len = t[k..].iter().take_while(|c| word_char(**c)).count();
-                        let part = |v: &[char]| run(&Run { text: v.iter().collect(), ..q.clone() });
+                        let part = |v: &[char]| run(&Run { text: v.iter().collect(), ..q.clone() }, false);
                         let _ = write!(body, "{}<w:fldSimple w:instr=\" PAGE \">{}</w:fldSimple>{}", part(&t[..k]), part(&t[k..k + len]), part(&t[k + len..]));
-                    } else { body += &run(q) }
+                    } else { body += &run(q, false) }
                     at += t.len();
                 }
             }
-            None => body = runs(&list)
+            None => body = runs(&list, false)
         }
         let rest = &r.segs[1..];
         let tabs: String = rest.iter().enumerate().map(|(k, q)| if k == rest.len() - 1 && q.right > mid_of { format!("<w:tab w:val=\"right\" w:pos=\"{}\"/>", tw(room.min(q.right - s.left))) } else { format!("<w:tab w:val=\"left\" w:pos=\"{}\"/>", tw((q.x - s.left).max(1.0))) }).collect();

@@ -3,6 +3,7 @@ use crate::ara::{self, FindOptions, MAX_HITS, blank};
 use crate::onar::{self, Dotted, Drawn};
 use crate::tel::Bytes;
 use crate::pdfium::{Api, FileAccess, FileWrite, FormInfo, H};
+use crate::yon;
 use chrono::{Local, NaiveDate, TimeZone};
 use serde::{Deserialize, Serialize};
 use std::cell::{Cell, OnceCell, RefCell};
@@ -271,13 +272,15 @@ impl Belge {
             .filter(|&s| unsafe { (m.FPDFSignatureObj_GetByteRange)(s, null_mut(), 0) > 0 || (m.FPDFSignatureObj_GetContents)(s, null_mut(), 0) > 0 }).collect()
     }
     pub fn signature_count(&self) -> i32 { self.signed_fields().len() as i32 }
-    pub fn info(&self) -> DocInfo {
-        let pages = (0..self.page_count()).map(|i| {
+    pub fn sizes(&self) -> Vec<PageSize> {
+        (0..self.page_count()).map(|i| {
             let mut s = [0f32; 2];
             let ok = unsafe { (self.m.FPDF_GetPageSizeByIndexF)(self.doc, i as c_int, s.as_mut_ptr()) } != 0;
             if ok && s[0] > 0.0 && s[1] > 0.0 { PageSize { width: s[0] as f64, height: s[1] as f64 } } else { PageSize { width: 595.0, height: 842.0 } }
-        }).collect();
-        DocInfo { pages, title: self.meta("Title"), signatures: self.signature_count(), encrypted: self.encrypted(), attachments: self.attachments(), outline: outline(self.bookmarks()) }
+        }).collect()
+    }
+    pub fn info(&self) -> DocInfo {
+        DocInfo { pages: self.sizes(), title: self.meta("Title"), signatures: self.signature_count(), encrypted: self.encrypted(), attachments: self.attachments(), outline: outline(self.bookmarks()) }
     }
     pub fn properties(&self) -> Properties {
         let mut v = 0;
@@ -339,6 +342,8 @@ impl Belge {
         let m = self.m;
         self.with_text(index, |page, tp| {
             let letters = self.letters(tp);
+            // Sağdan sola satırlar bütün satır olarak, okunuş sırasıyla verilir.
+            let mut back = self.back_runs(page, tp);
             // Bazı programlar bir sözcüğü birkaç parçada yazar; bitişik parçalar tek satır parçası sayılır.
             let mut pieces: Vec<Piece> = vec![];
             // Harfin ortası dikdörtgenin içinde mi.
@@ -360,6 +365,12 @@ impl Belge {
             let turned = unsafe { (m.FPDFPage_GetRotation)(page) } != 0;
             let (mut runs, mut next) = (vec![], 0);
             for Piece { rect, l, t, r, b, own, glued } in pieces {
+                let (mx, my) = (rect.x + rect.w / 2.0, rect.y + rect.h / 2.0);
+                if let Some((_, own_runs)) = back.iter_mut().find(|(q, _)| q.iter().any(|q| mx >= q.x - 0.5 && mx <= q.x + q.w + 0.5 && my >= q.y && my <= q.y + q.h)) {
+                    runs.append(own_runs);
+                    if let Some((_, z)) = own { next = next.max(z) }
+                    continue
+                }
                 if let (true, Some((a, z))) = (glued, own) {
                     let own = &letters[a..z];
                     // PDFium yuvarlanmış aralığı da boşluk sayabilir; gerçek boşluk puntonun onda birinden geniştir.
@@ -390,6 +401,11 @@ impl Belge {
             Ok(runs)
         })
     }
+    /// Sağdan sola harfli satırların yerleri ve seçilebilir parçaları.
+    fn back_runs(&self, page: H, tp: H) -> Vec<(Vec<Rect>, Vec<TextRun>)> {
+        let y = yon::lines(self, page, tp);
+        y.lines.iter().map(|l| y.parts(l).into_iter().map(|(rect, t)| (rect, TextRun { rect, text: t.into_iter().map(|(_, c)| c).collect(), edges: None })).unzip()).collect()
+    }
     /// Harfin numarası. PDFium büyük numaralı harfi (𝐸, 😀) iki yarım verir: ilki bütün harfi taşır, ikincisi boş döner.
     pub fn letter_code(&self, tp: H, i: c_int) -> Option<u32> {
         let at = |i: c_int| if i < 0 { 0 } else { unsafe { (self.m.FPDFText_GetUnicode)(tp, i) } };
@@ -419,10 +435,19 @@ impl Belge {
         }
         out
     }
-    /// Sayfanın harfleri, PDFium'un sayı sırasıyla; her harf dizide tek birim tutar.
-    pub fn chars(&self, tp: H) -> Vec<u16> {
+    /// Sayfanın harfleri okunuş sırasıyla ve her birinin PDFium'daki sırası; her harf dizide tek birim tutar.
+    pub fn chars(&self, page: H, tp: H) -> (Vec<u16>, Vec<c_int>) {
         let fix = onar::mended(self, tp);
-        (0..unsafe { (self.m.FPDFText_CountChars)(tp) }).map(|i| { let c = if fix.contains(&i) { 0x69 } else { unsafe { (self.m.FPDFText_GetUnicode)(tp, i) } }; if c > 0 && c <= 0xffff { c as u16 } else { 32 } }).collect()
+        let plain: Vec<u16> = (0..unsafe { (self.m.FPDFText_CountChars)(tp) }).map(|i| { let c = if fix.contains(&i) { 0x69 } else { unsafe { (self.m.FPDFText_GetUnicode)(tp, i) } }; if c > 0 && c <= 0xffff { c as u16 } else { 32 } }).collect();
+        let y = yon::lines(self, page, tp);
+        if y.lines.is_empty() { let n = plain.len() as c_int; return (plain, (0..n).collect()) }
+        let (mut out, mut ids) = (vec![], vec![]);
+        for (i, seat) in y.order(plain.len() as c_int) {
+            let Some(h) = seat else { out.push(plain[i as usize]); ids.push(i); continue };
+            let Some(l) = y.lines.iter().find(|l| l[0].id == h.id) else { continue };
+            for (_, t) in y.parts(l) { for (id, c) in t { out.push(if (c as u32) <= 0xffff { c as u16 } else { 32 }); ids.push(id) } out.push(32); ids.push(i) }
+        }
+        (out, ids)
     }
     /// Görünen her harf ve yeri; boşluklar yoktur.
     pub fn char_boxes(&self, index: usize) -> R<Vec<CharBox>> {
@@ -441,10 +466,15 @@ impl Belge {
             // Tek bir hasarlı sayfa aramanın geri kalanını durdurmamalı.
             let _ = self.with_text(i, |page, tp| {
                 let rects_of = |a: c_int, n: c_int| { let mut r = vec![]; self.each_rect(page, tp, a, n, |x, _| r.push(x)); r };
-                if o.is_some() || !onar::mended(self, tp).is_empty() {
+                let (text, ids) = self.chars(page, tp);
+                if o.is_some() || !onar::mended(self, tp).is_empty() || ids.iter().enumerate().any(|(i, id)| i as c_int != *id) {
                     let o = o.unwrap_or(FindOptions { accents: true, ..Default::default() });
-                    for found in ara::find_all(&self.chars(tp), query, &o, max - hits.len()) {
-                        hits.push(SearchHit { page: i, rects: found.iter().flat_map(|&(a, b)| rects_of(a as c_int, (b - a) as c_int)).collect() });
+                    for found in ara::find_all(&text, query, &o, max - hits.len()) {
+                        hits.push(SearchHit { page: i, rects: found.iter().flat_map(|&(a, b)| {
+                            let mut own = ids[a..b].to_vec();
+                            own.sort_unstable(); own.dedup();
+                            own.chunk_by(|a, b| b - a == 1).flat_map(|c| rects_of(c[0], c.len() as c_int)).collect::<Vec<_>>()
+                        }).collect() });
                     }
                     return Ok(())
                 }

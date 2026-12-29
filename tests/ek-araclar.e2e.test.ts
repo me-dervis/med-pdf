@@ -1,8 +1,12 @@
+import { readFileSync } from 'node:fs'
 import { mkdir, readdir, readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { expect, test } from 'vitest'
 import { TOOLS } from '../src/shared/tools'
-import { makePdf } from './fixtures'
+import { buildCms } from '../src/signer/cms'
+import { openP12 } from '../src/signer/p12'
+import { signPdf } from '../src/signer/pdf-sign'
+import { makePdf, PNG } from './fixtures'
 import { answers, asked, button, dir, drawn, file, launch, openDoc, page, shots, tool, values } from './harness'
 
 test('yeni araçlar gerçek süreçlerle çalışır', async () => {
@@ -57,4 +61,31 @@ test('renk değişikliği ekranda görünür ve geri alınır', async () => {
   await page.screenshot({ path: `${shots}/renk.png` })
   await button('Geri al').first().click()
   await expect.poll(corner, { timeout: 5000 }).toBe(255)
+}, 60_000)
+
+test('uzun ve imzalı belgeye altbilgi eklenir, kaldırılır; imzalanan baytlar yerinde kalır', async () => {
+  const k = openP12(readFileSync('tests/sahte-sertifika/rsa.p12'), 'sahte')
+  const plain = await makePdf({ pages: Array.from({ length: 60 }, (_, i) => `Metin ${i + 1}`) })
+  const pdf = await signPdf(plain, { page: 0, rect: { x: 40, y: 60, w: 200, h: 70 }, image: PNG, name: 'Ayşe Işık', reason: '' }, 12288, (d) => buildCms(d, k, ''))
+  const f = await file('uzun-imzali.pdf', pdf)
+  await launch()
+  const id = await openDoc(f)
+  type Api = { text(id: string, p: number): Promise<{ text: string }[]>; signatures(id: string, m: string): Promise<{ state: string; later: string }[]>; save(id: string): Promise<unknown> }
+  const read = () => page.evaluate(async (d) => {
+    const api = (window as never as { medpdf: Api }).medpdf
+    return { texts: await Promise.all([0, 33, 59].map(async (p) => (await api.text(d, p)).map((t) => t.text).join('|'))), signs: (await api.signatures(d, 'offline')).map((s) => [s.state, s.later]) }
+  }, id)
+  const first = await read()
+  expect(first.signs).toEqual([['ok', 'none']])
+  await tool('headfoot', id, values('headfoot', { text: 'ALT {sayfa}/{toplam} ş' }))
+  const put = await read()
+  expect(put.texts).toEqual(first.texts.map((t, i) => expect.stringMatching(new RegExp(`${t.replace(/[|()[\].*+?^$\\]/g, '\\$&')}.*ALT ${[1, 34, 60][i]}/60 ş`))))
+  // Sayfaya sonradan eklenen yazı, imza denetiminde görünür.
+  expect(put.signs).toEqual([['ok', 'other']])
+  await tool('removeDecor', id, values('removeDecor', { what: 'headfoot' }))
+  expect((await read()).texts).toEqual(first.texts)
+  await page.evaluate((d) => (window as never as { medpdf: Api }).medpdf.save(d), id)
+  const saved = await readFile(f)
+  expect(saved.length).toBeGreaterThan(pdf.length)
+  expect(saved.subarray(0, pdf.length).equals(Buffer.from(pdf))).toBe(true)
 }, 60_000)
