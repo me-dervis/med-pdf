@@ -85,6 +85,8 @@ impl Uygulama {
             Err(e) => json!({ "status": "error", "name": s.name, "message": e.message })
         }
     }
+    /// Zaten açık belge, kaldığı sayfayla.
+    fn shown(&self, d: &Belge) -> Value { json!({ "status": "ok", "doc": d.state(), "page": d.path().map_or(0, |p| self.tercih.page_of(&show(&p))) }) }
     /// Dosya henüz açılırken ikinci kez istenirse aynı belge döner; iki sekme birbirinin kaydını ezemez.
     pub fn open_path(&self, p: &Path) -> Value {
         let k = same(p);
@@ -96,7 +98,7 @@ impl Uygulama {
     fn read_path(&self, p: &Path) -> Value {
         let full = resolve(p);
         let (name, k) = (base(&full), same(&full));
-        if let Some(d) = self.docs().iter().find(|d| d.path().is_some_and(|q| same(&q) == k)) { return json!({ "status": "ok", "doc": d.state() }) }
+        if let Some(d) = self.docs().iter().find(|d| d.path().is_some_and(|q| same(&q) == k)) { return self.shown(d) }
         if !is_pdf(&name) { return json!({ "status": "error", "name": name, "message": "MED-PDF yalnızca PDF dosyalarını açar." }) }
         let disk = mark(&full);
         match std::fs::read(&full) {
@@ -107,7 +109,7 @@ impl Uygulama {
     fn open_paths(&self, paths: &[PathBuf]) -> Value { std::thread::scope(|s| { let all: Vec<_> = paths.iter().map(|p| s.spawn(move || self.open_path(p))).collect(); all.into_iter().filter_map(|t| t.join().ok()).collect() }) }
     /// Son dosyalar listesi ve açık belgeler değişince tercih dosyası ile arayüz güncellenir.
     fn tell_recent(&self) {
-        if !self.kapaniyor.load(SeqCst) { self.tercih.set_session(self.docs().iter().filter_map(|d| d.path().map(|p| show(&p))).collect()) }
+        if !self.kapaniyor.load(SeqCst) { self.tercih.set_session(|| self.docs().iter().filter_map(|d| d.path().map(|p| show(&p))).collect()) }
         self.ort.pencere.send("recent", &self.tercih.recent());
     }
     fn ask(&self, kind: Tur, message: String, detail: String, buttons: &[&str], default: usize) -> usize { self.ort.pencere.ask(&Soru { kind, message, detail, buttons, default, cancel: buttons.len() - 1 }) }
@@ -226,7 +228,7 @@ impl Uygulama {
                 self.hazir.store(true, SeqCst);
                 let paths = std::mem::take(&mut *self.kuyruk.lock().unwrap());
                 let docs = self.docs();
-                json!({ "version": self.ort.surum, "platform": platform(), "docs": docs.iter().map(|d| d.state()).collect::<Vec<_>>(), "paths": paths, "settings": self.tercih.settings(), "recent": self.tercih.recent(),
+                json!({ "version": self.ort.surum, "platform": platform(), "docs": docs.iter().map(|d| self.shown(d)).collect::<Vec<_>>(), "paths": paths, "settings": self.tercih.settings(), "recent": self.tercih.recent(),
                     "recovery": self.kurtarma.list().iter().filter(|r| !docs.iter().any(|d| d.id == r.id)).collect::<Vec<_>>(), "update": self.guncel.state() }).into()
             }
             "open:dialog" => self.open_paths(&p.pick(&Secim { many: true, filter: Some((PDF, vec!["pdf".into()])), ..Default::default() })).into(),

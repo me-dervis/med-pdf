@@ -187,12 +187,14 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
   const page = pageAt(top)
   useEffect(() => onPage(page), [page])
 
+  /** Yer hemen bilinir; kaydırma olayı gelmeden boyut değişirse eski yere dönülmez. */
+  const to = (y: number): void => { const el = box.current; if (el) { el.scrollTo({ top: y }); setTop(el.scrollTop) } }
   useImperativeHandle(ref, () => ({
     goTo: (p, y) => {
       landing.current = false
       setAsked(p)
       anchor.current = p
-      box.current?.scrollTo({ top: y === undefined || present ? topOf(p) : spots[p].top + y * k - size.h / 3 })
+      to(y === undefined || present ? topOf(p) : spots[p].top + y * k - size.h / 3)
     },
     place: () => placeAt(box.current?.scrollTop ?? 0),
     zoomTo: (p, r) => {
@@ -204,7 +206,7 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
       landing.current = false
       setAsked(p)
       anchor.current = p
-      box.current?.scrollTo({ top: present ? topOf(p) : spots[p].top + y * k })
+      to(present ? topOf(p) : spots[p].top + y * k)
     }
   }))
 

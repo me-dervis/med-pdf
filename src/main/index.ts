@@ -340,7 +340,7 @@ handle('ready', async () => {
   rendererReady = true
   const paths = queuedPaths
   queuedPaths = []
-  return { version: app.getVersion(), platform: process.platform, docs: [...docs.values()].map((d) => d.state()), paths,
+  return { version: app.getVersion(), platform: process.platform, docs: [...docs.values()].map((d) => ({ status: 'ok' as const, doc: d.state(), page: d.path ? store.pageOf(d.path) : 0 })), paths,
     settings: store.settings, recent: store.recent,
     recovery: (await recovery.list()).filter((r) => !docs.has(r.id)), update: updateState() }
 })

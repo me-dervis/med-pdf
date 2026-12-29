@@ -14,7 +14,7 @@ function on<T>(channel: string, fn: (v: T) => void): () => void {
   ipcRenderer.on(channel, h)
   return () => { ipcRenderer.removeListener(channel, h) }
 }
-export interface Startup { version: string; platform: string; docs: DocState[]; paths: string[]; recovery: RecoveryItem[]; update: UpdateState; settings: Settings; recent: RecentFile[] }
+export interface Startup { version: string; platform: string; docs: OpenResult[]; paths: string[]; recovery: RecoveryItem[]; update: UpdateState; settings: Settings; recent: RecentFile[] }
 
 const api = {
   ready: () => call<Startup>('ready'),

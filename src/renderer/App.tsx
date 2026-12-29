@@ -147,7 +147,7 @@ export function App() {
       setRecent(s.recent)
       setRecovery(s.recovery)
       setUpdate(s.update)
-      accept(s.docs.map((d) => ({ status: 'ok' as const, doc: d })))
+      accept(s.docs)
       if (s.paths.length) accept(await api.openPaths(s.paths))
     })
     const off = [api.onUpdate(setUpdate), api.onRecent(setRecent), api.onOpenPaths((p) => void run(async () => accept(await api.openPaths(p))))]

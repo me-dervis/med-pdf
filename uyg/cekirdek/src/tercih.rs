@@ -25,6 +25,7 @@ pub fn clean(o: &Value) -> Value {
 fn clean_recent(v: &Value) -> Vec<Value> {
     v.as_array().into_iter().flatten().filter_map(|r| Some(json!({ "path": r.get("path")?.as_str()?, "name": r.get("name")?.as_str()?, "page": r.get("page").and_then(Value::as_u64).unwrap_or(0) }))).take(MAX_RECENT).collect()
 }
+fn page_in(recent: &[Value], path: &str) -> u64 { recent.iter().find(|r| r["path"] == path).and_then(|r| r["page"].as_u64()).unwrap_or(0) }
 struct Ic { settings: Value, recent: Vec<Value>, session: Vec<String>, trusted: Vec<Value>, waiting: bool }
 pub struct Tercih { file: PathBuf, ic: Mutex<Ic>, disk: Mutex<()> }
 impl Tercih {
@@ -54,16 +55,17 @@ impl Tercih {
     }
     pub fn opened(self: &Arc<Self>, path: &str, name: &str) {
         if !self.on("remember") { return }
-        let page = self.page_of(path);
-        { let mut i = self.ic.lock().unwrap(); i.recent.retain(|r| r["path"] != path); i.recent.insert(0, json!({ "path": path, "name": name, "page": page })); i.recent.truncate(MAX_RECENT) }
+        // Eski sayfa aynı kilit altında okunur; arada değişen sayfa ezilmez.
+        { let mut i = self.ic.lock().unwrap(); let page = page_in(&i.recent, path); i.recent.retain(|r| r["path"] != path); i.recent.insert(0, json!({ "path": path, "name": name, "page": page })); i.recent.truncate(MAX_RECENT) }
         self.later();
     }
-    pub fn page_of(&self, path: &str) -> u64 { self.ic.lock().unwrap().recent.iter().find(|r| r["path"] == path).and_then(|r| r["page"].as_u64()).unwrap_or(0) }
+    pub fn page_of(&self, path: &str) -> u64 { page_in(&self.ic.lock().unwrap().recent, path) }
     pub fn set_page(self: &Arc<Self>, path: &str, page: u64) {
         { let mut i = self.ic.lock().unwrap(); let Some(r) = i.recent.iter_mut().find(|r| r["path"] == path && r["page"] != page) else { return }; r["page"] = json!(page) }
         self.later();
     }
-    pub fn set_session(self: &Arc<Self>, paths: Vec<String>) { if self.on("reopen") { self.ic.lock().unwrap().session = paths; self.later() } }
+    /// Liste kilit altında alınır; aynı anda açılan belgelerden biri eski listeyle silinmez.
+    pub fn set_session(self: &Arc<Self>, paths: impl FnOnce() -> Vec<String>) { if self.on("reopen") { { let mut i = self.ic.lock().unwrap(); i.session = paths() } self.later() } }
     pub fn clear_recent(&self) { self.ic.lock().unwrap().recent.clear(); self.flush() }
     pub fn set_trusted(&self, l: Vec<Value>) { self.ic.lock().unwrap().trusted = l; self.flush() }
     fn later(self: &Arc<Self>) {
@@ -89,5 +91,22 @@ mod tests {
         let s = clean(&json!({ "zoom": 1, "layout": "cover", "favourites": ["a", 3, "a"], "author": "  Ay  " }));
         assert_eq!((&s["zoom"], &s["layout"], &s["favourites"], &s["author"]), (&json!(1), &json!("cover"), &json!(["a"]), &json!("Ay")));
         assert_eq!(clean(&s), s);
+    }
+    /// Belge kaydedilirken kullanıcı sayfa değiştirirse yeni sayfa kaybolmaz.
+    #[test]
+    fn saving_keeps_a_page_set_meanwhile() {
+        let dir = std::env::temp_dir().join(format!("medpdf-tercih-{}", std::process::id()));
+        let t = Tercih::load(dir.join("t.json"));
+        t.opened("a.pdf", "a.pdf");
+        let stop = std::sync::atomic::AtomicBool::new(false);
+        let lost = std::thread::scope(|s| {
+            s.spawn(|| while !stop.load(std::sync::atomic::Ordering::Relaxed) { t.opened("a.pdf", "a.pdf") });
+            let lost = (1..=100_000).filter(|n| { t.set_page("a.pdf", *n); t.page_of("a.pdf") != *n || t.page_of("a.pdf") != *n }).count();
+            stop.store(true, std::sync::atomic::Ordering::Relaxed);
+            lost
+        });
+        assert_eq!(lost, 0);
+        t.flush();
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
