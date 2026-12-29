@@ -441,7 +441,10 @@ export function App() {
   const latest = useRef(now)
   latest.current = now
   // Tam ekranda pencere açan komutlar çalışmaz.
-  useEffect(() => api.onCommand((c) => { if (latest.current.mode !== 'present' || ['present', 'leavePresent', 'save'].includes(c)) latest.current.commands[c]?.() }), [])
+  useEffect(() => api.onCommand((c) => {
+    if ((c === 'undo' || c === 'redo') && document.activeElement?.matches('input:not([type=checkbox], [type=radio]), textarea, [contenteditable=true]')) return void document.execCommand(c)
+    if (latest.current.mode !== 'present' || ['present', 'leavePresent', 'save'].includes(c)) latest.current.commands[c]?.()
+  }), [])
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       const typing = (e.target as HTMLElement).matches?.('input:not([type=checkbox], [type=radio]), textarea, [contenteditable=true]')
@@ -458,6 +461,8 @@ export function App() {
       if (e.key === 'Escape' && mode === 'read' && !typing) does('read')
       if (e.key === 'F11') does('present')
       if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) does(e.key === 'ArrowLeft' ? 'back' : 'forward')
+      // Mac'te yazı alanının geri alması menüden gelir; menü belgeninkine ayrıldığı için burada yapılır.
+      if (typing && e.metaKey && !e.altKey && e.key.toLowerCase() === 'z') { e.preventDefault(); document.execCommand(e.shiftKey ? 'redo' : 'undo'); return }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || typing) return
       const letter = e.key.toLowerCase()
       if (letter === 'z') does(e.shiftKey ? 'redo' : 'undo')
@@ -531,8 +536,8 @@ export function App() {
         <button className="update-button theme-button" title="Temayı değiştir" aria-label={`Tema: ${THEME_NAMES[theme]}. Değiştir`} onClick={nextTheme}>
           <Icon name={theme} />{THEME_NAMES[theme]}
         </button>
-        <button className={update.phase === 'ready' ? 'update-button ready' : update.phase === 'downloading' ? 'update-button' : 'update-button calm'} title="Sürüm ve güncelleme" onClick={() => setShowUpdate(true)}>
-          <Icon name="update" />{update.phase === 'ready' ? `${update.version} hazır` : update.phase === 'downloading' ? `Yüzde ${update.percent}` : 'Güncelleme'}
+        <button className={update.phase === 'ready' || update.phase === 'available' ? 'update-button ready' : update.phase === 'downloading' ? 'update-button' : 'update-button calm'} title="Sürüm ve güncelleme" onClick={() => setShowUpdate(true)}>
+          <Icon name="update" />{update.phase === 'ready' ? `${update.version} hazır` : update.phase === 'available' ? `${update.version} çıktı` : update.phase === 'downloading' ? `Yüzde ${update.percent}` : 'Güncelleme'}
         </button>
       </header>}
 
@@ -679,7 +684,7 @@ export function App() {
       <PaperFilter settings={settings} />
       {showUpdate && <UpdateDialog state={update} version={env.version} automatic={settings?.autoUpdate ?? true} onClose={() => setShowUpdate(false)}
         onCheck={() => void run(async () => setUpdate(await api.checkUpdate()))}
-        onInstall={() => void run(async () => { await api.installUpdate() })} />}
+        onInstall={() => void run(async () => { await api.installUpdate() })} onPage={() => void run(async () => { await api.updatePage() })} />}
     </div>
   )
 }

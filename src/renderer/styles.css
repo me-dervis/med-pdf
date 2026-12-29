@@ -112,6 +112,7 @@ input { background: var(--field); border: 1px solid var(--edge); border-radius: 
 .thumbs { flex: 1; overflow-y: auto; padding: 6px 0 20px; }
 .thumbs li { border-top: 3px solid transparent; }
 .thumbs li.drop { border-color: var(--accent); }
+.thumbs.moving, .thumbs.moving button { cursor: grabbing; }
 .thumb { width: 100%; padding: 8px; display: grid; justify-items: center; gap: 6px; color: var(--soft); font-variant-numeric: tabular-nums; outline-offset: -3px; }
 .thumb canvas { background: #fff; border-radius: 1px; box-shadow: var(--sheet); }
 .thumb:hover { background: var(--hover); }

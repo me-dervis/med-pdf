@@ -20,7 +20,7 @@ pub enum Kip { Offline, Auto, Force }
 #[serde(rename_all = "camelCase")]
 pub struct Rapor {
     pub state: &'static str, pub detail: String, pub name: String, pub issuer: String, pub reason: String, pub certified: i32, pub time: Option<i64>, pub time_source: Option<&'static str>,
-    pub later: Sonra, pub cert_in_date: bool, pub trusted: bool, pub revocation: &'static str, pub revoked_at: Option<i64>, pub long_term: bool
+    pub later: Sonra, pub cert_in_date: bool, pub trusted: bool, pub revocation: &'static str, pub revoked_at: Option<i64>, pub long_term: bool, pub weak: bool
 }
 
 /// Türkiye'deki elektronik sertifika hizmet sağlayıcılarının sertifikaları.
@@ -124,7 +124,7 @@ pub fn verify_all(pdf: &[u8], raws: &[Ham], mode: Kip, evidence: &Kanit) -> Sonu
         ask(p, at, &mut fetched);
         let s = status(p, &Kanit::merge(&[&embedded, &fetched]), at, false);
         (r.revocation, r.revoked_at) = match s { Durum::Good => ("good", None), Durum::Unknown => ("unknown", None), Durum::Revoked(d) => ("revoked", Some(d)) };
-        r.trusted = r.trusted || reaches_root(&p.cert, &with(p, &[embedded.certs(), fetched.certs()].concat()));
+        r.trusted = r.trusted || p.cert.for_documents() && reaches_root(&p.cert, &with(p, &[embedded.certs(), fetched.certs()].concat()));
         r.long_term = r.trusted && proof(&embedded, true).is_some_and(|t| status(p, &embedded, t, true) == Durum::Good);
     }
     Sonuc { reports: all.into_iter().map(|x| x.report).collect(), evidence: fetched }
@@ -133,7 +133,7 @@ pub fn verify_all(pdf: &[u8], raws: &[Ham], mode: Kip, evidence: &Kanit) -> Sonu
 fn examine(pdf: &[u8], raw: &Ham) -> Bakilan {
     let time = pdf_time(&raw.time);
     let mut out = Rapor { state: "unknown", detail: String::new(), name: String::new(), issuer: String::new(), reason: raw.reason.clone(), certified: raw.doc_mdp.max(0), time, time_source: time.map(|_| "signer"),
-        later: Sonra::Other, cert_in_date: false, trusted: false, revocation: "unknown", revoked_at: None, long_term: false };
+        later: Sonra::Other, cert_in_date: false, trusted: false, revocation: "unknown", revoked_at: None, long_term: false, weak: false };
     let end = |r: &Rapor, state: &'static str, detail: &str| Bakilan { report: Rapor { state, detail: detail.into(), ..r.clone() }, signer: None, tsa: None };
     // Kapsam dışında yalnızca imzanın kendisi kalabilir; aksi, belgeye gizli içerik eklenmesine izin verir.
     let area = (|| {
@@ -177,7 +177,8 @@ fn examine(pdf: &[u8], raw: &Ham) -> Bakilan {
         }
         let at = out.time.unwrap_or_else(now);
         out.cert_in_date = (p.cert.from..=p.cert.to).contains(&at);
-        out.trusted = reaches_root(&p.cert, &p.pool);
+        out.weak = p.weak();
+        out.trusted = p.cert.for_documents() && reaches_root(&p.cert, &p.pool);
         Ok(Bakilan { report: Rapor { state: "ok", ..out.clone() }, signer: Some(p), tsa })
     })();
     r.unwrap_or_else(|e| { let (Hata::Say(m) | Hata::Ic(m)) = e; eprintln!("İmza okunamadı: {m}"); end(&out, "unknown", "İmza verisi okunamadı.") })

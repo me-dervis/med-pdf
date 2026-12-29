@@ -264,7 +264,13 @@ impl Belge {
     fn meta(&self, key: &str) -> String { let k = CString::new(key).unwrap(); self.read16(|b, n| unsafe { (self.m.FPDF_GetMetaText)(self.doc, k.as_ptr(), b, n) }) }
     pub fn encrypted(&self) -> bool { unsafe { (self.m.EPDF_IsEncrypted)(self.doc) != 0 } }
     pub fn is_owner(&self) -> bool { unsafe { (self.m.EPDF_IsOwnerUnlocked)(self.doc) != 0 } }
-    pub fn signature_count(&self) -> i32 { unsafe { (self.m.FPDF_GetSignatureCount)(self.doc) }.max(0) }
+    /// Atılmış imzalar; imzalanmayı bekleyen boş kutular sayılmaz.
+    fn signed_fields(&self) -> Vec<H> {
+        let m = self.m;
+        (0..unsafe { (m.FPDF_GetSignatureCount)(self.doc) }).map(|i| unsafe { (m.FPDF_GetSignatureObject)(self.doc, i) })
+            .filter(|&s| unsafe { (m.FPDFSignatureObj_GetByteRange)(s, null_mut(), 0) > 0 || (m.FPDFSignatureObj_GetContents)(s, null_mut(), 0) > 0 }).collect()
+    }
+    pub fn signature_count(&self) -> i32 { self.signed_fields().len() as i32 }
     pub fn info(&self) -> DocInfo {
         let pages = (0..self.page_count()).map(|i| {
             let mut s = [0f32; 2];
@@ -584,8 +590,7 @@ impl Belge {
         let m = self.m;
         let bytes = |call: &dyn Fn(*mut u8, c_ulong) -> c_ulong| { let n = call(null_mut(), 0); let mut b = vec![0u8; n as usize]; if n > 0 { call(b.as_mut_ptr(), n); } b };
         let ascii = |b: Vec<u8>| { let s: String = b.into_iter().map(char::from).collect(); s.trim_end_matches('\0').to_string() };
-        (0..self.signature_count()).map(|i| unsafe {
-            let s = (m.FPDF_GetSignatureObject)(self.doc, i);
+        self.signed_fields().into_iter().map(|s| unsafe {
             let n = (m.FPDFSignatureObj_GetByteRange)(s, null_mut(), 0);
             let mut byte_range = vec![0; n as usize];
             if n > 0 { (m.FPDFSignatureObj_GetByteRange)(s, byte_range.as_mut_ptr(), n); }

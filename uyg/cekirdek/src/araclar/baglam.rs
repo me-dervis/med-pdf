@@ -145,11 +145,14 @@ pub fn pictures(o: &Ortam, b: Bayt) -> Sonuc<(Vec<Bayt>, usize)> {
     if pages.len() < 2 { return Ok((vec![picture(o, b)?], 0)) }
     // Başlık sırayla her sayfayı ilk sayfa olarak gösterir.
     let (at, n) = if b[2] == 43 || b[3] == 43 { (8, 8) } else { (4, 4) };
+    if pages.len() > 5000 { return hata("Bu resimde çok fazla sayfa var.") }
+    let mut held = b.clone();
     let list: Vec<Bayt> = pages.iter().filter_map(|p| {
-        let mut v = b.to_vec();
+        // Dosya her sayfada yeniden kopyalanmaz; yalnızca ilk sefer.
+        let v = Arc::make_mut(&mut held);
         let to = if b[0] == b'I' { p.to_le_bytes()[..n].to_vec() } else { p.to_be_bytes()[8 - n..].to_vec() };
         v[at..at + n].copy_from_slice(&to);
-        picture(o, Arc::new(v)).ok()
+        picture(o, held.clone()).ok()
     }).collect();
     if list.is_empty() { return hata("Resim okunamadı.") }
     let lost = pages.len() - list.len();

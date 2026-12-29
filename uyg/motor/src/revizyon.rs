@@ -106,7 +106,8 @@ fn below<'a>(o: &'a Object, skip: &str) -> Vec<&'a Object> {
 }
 
 /// İki sürüm: imzalanan (`old`) ve sonradan eklenenler (`new`).
-struct Iki<'a> { old: &'a BTreeMap<u32, (u16, Object)>, new: &'a BTreeMap<u32, Object>, signed: std::cell::Cell<bool> }
+/// `end`: imzalanan bölümün sonu; `fields`: formun son halinde sayılan alanlar.
+struct Iki<'a> { old: &'a BTreeMap<u32, (u16, Object)>, new: &'a BTreeMap<u32, Object>, signed: std::cell::Cell<bool>, end: usize, fields: HashSet<u32> }
 type Izin<'a> = &'a dyn Fn(Option<&Object>, Option<&Object>) -> bool;
 impl<'a> Iki<'a> {
     fn was(&self, n: u32) -> Option<&'a Object> { self.old.get(&n).map(|o| &o.1) }
@@ -114,10 +115,18 @@ impl<'a> Iki<'a> {
         let Some(Object::Reference((n, _))) = o else { return o };
         if fresh { self.new.get(n).or_else(|| self.was(*n)) } else { self.was(*n).or_else(|| self.new.get(n)) }
     }
+    /// İmzalanan bölümden sonra atılmış bir imzanın değeri mi? Eski bir imzayı ya da boş bir kaydı gösteren kutu, üstüne çizilen görüntüyü imza gibi gizlerdi.
+    fn fresh_value(&self, v: Option<&Object>) -> bool {
+        let Some(v) = self.get(v, true).and_then(dict) else { return false };
+        let range: Vec<f64> = self.get(key(v, "ByteRange"), true).and_then(list).map_or(vec![], |a| a.iter().map(|x| num(x).unwrap_or(-1.0)).collect());
+        matches!(range[..], [a, b, _, _] if a == 0.0 && b >= self.end as f64) && matches!(self.get(key(v, "Contents"), true), Some(Object::String(s, _)) if !s.is_empty())
+    }
+    /// Listelenen, yani kullanıcıya ayrıca gösterilen yeni bir imza mı? Sağlam olup olmadığı kendi satırında yazar.
     fn added_signature(&self, o: &Object) -> bool {
-        let Some(w) = id(Some(o)).filter(|n| !self.old.contains_key(n)).and_then(|n| dict(self.new.get(&n)?)) else { return false };
-        if key(w, "FT") != Some(&Object::Name(b"Sig".to_vec())) || w.has(b"Kids") { return false }
-        let Some(v) = self.get(key(w, "V"), true).and_then(dict).filter(|v| v.has(b"ByteRange")) else { return false };
+        let Some(w) = id(Some(o)).filter(|n| !self.old.contains_key(n) && self.fields.contains(n)).and_then(|n| dict(self.new.get(&n)?)) else { return false };
+        let is = |k: &str, v: &str| key(w, k) == Some(&Object::Name(v.into()));
+        if !is("FT", "Sig") || !is("Subtype", "Widget") || w.has(b"Kids") || !self.fresh_value(key(w, "V")) { return false }
+        let Some(v) = self.get(key(w, "V"), true).and_then(dict) else { return false };
         let r: Vec<f64> = self.get(key(w, "Rect"), true).and_then(list).map_or(vec![], |a| a.iter().map(|x| num(x).unwrap_or(f64::NAN)).collect());
         let hidden = matches!(r[..], [a, b, c, d] if a == c && b == d);
         if !hidden || key(v, "SubFilter") != Some(&Object::Name(b"ETSI.RFC3161".to_vec())) { self.signed.set(true) }
@@ -172,7 +181,9 @@ fn classify(pdf: &[u8], end: usize, whole: &Dosya) -> Result<Sonra, &'static str
     for (n, (_, o)) in &old.objects { if *n == root { visit(o, "DSS") } else if !aside.contains(n) { visit(o, "") } }
     let is_aside = |n: u32| aside.contains(&n) && (Some(n) == metadata || !used.contains(&n));
 
-    let two = Iki { old: &old.objects, new: &objects, signed: false.into() };
+    let mut two = Iki { old: &old.objects, new: &objects, signed: false.into(), end, fields: HashSet::new() };
+    two.fields = objects.get(&root).and_then(dict).or(Some(catalog)).and_then(|c| two.get(key(c, "AcroForm"), true)).and_then(dict).and_then(|f| two.get(key(f, "Fields"), true)).and_then(list).map_or(HashSet::new(), |a| a.iter().filter_map(|o| id(Some(o))).collect());
+    let two = two;
     let grown = |a: Option<&Object>, b: Option<&Object>| two.grown(a, b);
     let yes = |_: Option<&Object>, _: Option<&Object>| true;
     let form_id = id(key(catalog, "AcroForm"));
@@ -197,7 +208,7 @@ fn classify(pdf: &[u8], end: usize, whole: &Dosya) -> Result<Sonra, &'static str
             else if pages.contains(n) { dict(was).is_some_and(|w| two.only(w, b, &[("Annots", &grown)])) }
             else if let Some(w) = dict(was).filter(|w| key(w, "FT") == Some(&Object::Name(b"Sig".to_vec())) && !w.has(b"V")) {
                 two.signed.set(true);
-                dict(o).is_some_and(|d| d.has(b"V")) && two.only(w, b, &[("V", &yes), ("AP", &yes), ("M", &yes), ("F", &yes)])
+                two.fields.contains(n) && dict(o).is_some_and(|d| two.fresh_value(key(d, "V"))) && two.only(w, b, &[("V", &yes), ("AP", &yes), ("M", &yes), ("F", &yes)])
             } else { false };
         if !ok { return Ok(Sonra::Other) }
     }

@@ -8,6 +8,8 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Url, WebviewUrl, WebviewWindow, WebviewWindowBuilder};
 
 pub const SEMA: &str = "medpdf-web";
+/// Yerel dosya gösteren pencerelerin adı. İnternet sayfaları başka ad alır; bilgisayardaki dosyaları isteyemez.
+pub const YEREL: &str = "web-yerel-";
 /// Yerel sayfa bu kapıdan okunur: yanındaki resim ve biçimler gelir, betik çalışmaz, internete ve paylaşımlara çıkılamaz.
 pub fn file(u: &tauri::http::Uri) -> tauri::http::Response<Vec<u8>> {
     let p = percent_encoding::percent_decode_str(u.path()).decode_utf8_lossy().into_owned();
@@ -35,7 +37,7 @@ pub fn pdf(h: &AppHandle, t: &Hedef, o: WebSecenek, write: impl Fn(&WebviewWindo
     let (tx, rx) = channel();
     #[cfg(target_os = "linux")]
     let failed = tx.clone();
-    let mut b = WebviewWindowBuilder::new(h, format!("web-{}", cekirdek::dosya::uuid()), url).visible(false).focused(false).inner_size(1100.0, 1500.0).incognito(true)
+    let mut b = WebviewWindowBuilder::new(h, format!("{}{}", if local { YEREL } else { "web-" }, cekirdek::dosya::uuid()), url).visible(false).focused(false).inner_size(1100.0, 1500.0).incognito(true)
         .on_navigation(move |u| if local { u.scheme() == SEMA } else { matches!(u.scheme(), "http" | "https" | "about" | "data" | "blob") }).on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny).on_download(|_, _| false)
         .on_page_load(move |_, p| if p.event() == tauri::webview::PageLoadEvent::Finished { let _ = tx.send(true); });
     if local { b = b.disable_javascript() }

@@ -36,7 +36,9 @@ const bin = os === 'mac' ? join(app, 'MacOS') : out, res = os === 'mac' ? join(a
 for (const d of [bin, res]) mkdirSync(d, { recursive: true })
 const put = (from, to) => { if (!existsSync(from)) throw new Error(`Eksik: ${from}`); cpSync(from, to, { recursive: true }) }
 const main = os === 'linux' ? name.toLowerCase() : name
-put(join(built, `med-pdf${exe}`), join(bin, main + exe))
+// Linux'ta önce gerekenlere bakan küçük başlatıcı çalışır.
+put(join(built, `med-pdf${exe}`), join(bin, main + (os === 'linux' ? '-asil' : exe)))
+if (os === 'linux') put(join(root, 'uyg/betik/linux-baslat.sh'), join(bin, main))
 put(join(built, `medpdf-motor${exe}`), join(bin, `medpdf-motor${exe}`))
 put(join(libs, lib), join(res, lib))
 // Tarama, sayfaları yan yana okurken PDFium'un ayrı dosyadaki sekiz kopyasını kullanır.
@@ -72,6 +74,6 @@ if (os === 'mac') {
 }
 // deb paketleyicisi bu klasöre yazar.
 if (os === 'linux') mkdirSync(join(out, 'resources'), { recursive: true })
-if (os === 'linux') for (const f of [main, 'medpdf-motor']) chmodSync(join(bin, f), 0o755)
+if (os === 'linux') for (const f of [main, `${main}-asil`, 'medpdf-motor']) chmodSync(join(bin, f), 0o755)
 if (process.argv.includes('--dizme-yalniz')) process.exit()
 node('electron-builder/cli.js', '--config', 'uyg/betik/paket.config.cjs', `--${os}`, `--${arch}`, '--prepackaged', os === 'mac' ? join(out, `${name}.app`) : out, '--publish', 'never')

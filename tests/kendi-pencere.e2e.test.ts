@@ -1,7 +1,8 @@
 /** Uygulamanın kendi web görünümü (WebView2, WKWebView, WebKitGTK): arayüz açılıyor, ikili istekler gidip geliyor, sayfa çiziliyor mu? */
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { file, launchOwn } from './harness'
+import { join } from 'node:path'
+import { dir, file, launchOwn } from './harness'
 
 test('belge uygulamanın kendi penceresinde açılır, çizilir, düzenlenir ve yazdırmaya hazırlanır', async () => {
   const run = await launchOwn(await file('kendi ğş.pdf', await makePdf()))
@@ -14,5 +15,6 @@ test('belge uygulamanın kendi penceresinde açılır, çizilir, düzenlenir ve 
   expect(await run(`(async () => { const cv = document.createElement('canvas'); cv.width = cv.height = 4; const b = await new Promise((ok) => cv.toBlob(ok, 'image/png')); return (await createImageBitmap(b)).width })()`)).toBe(4)
   expect(await run(`(() => { const a = document.querySelector('.app').getBoundingClientRect(); return [Math.abs(a.width - innerWidth) < 2, Math.abs(a.height - innerHeight) < 2, getComputedStyle(document.querySelector('.toolbar')).backgroundColor !== 'rgba(0, 0, 0, 0)'] })()`)).toEqual([true, true, true])
   expect(await run(`(() => { const lacks = ['selector(:has(a))', '(color: color-mix(in srgb, red, blue))', '(inset: 0)', '(aspect-ratio: 1)'].filter((q) => !CSS.supports(q)); return lacks.join() })()`)).toBe('')
-  expect(await run(`window.__medpdfCagir('deneme:preparePrint', null).then(() => 'hazir')`)).toBe('hazir')
+  if (process.platform === 'win32') expect(await run(`window.__medpdfCagir('deneme:preparePrint', null).then(() => 'hazir')`)).toBe('hazir')
+  else expect(await run(`window.__medpdfCagir('deneme:print', null, ${JSON.stringify(join(dir, 'baski.pdf'))})`)).toBe(true)
 })

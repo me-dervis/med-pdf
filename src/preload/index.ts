@@ -71,6 +71,7 @@ const api = {
   removeTrusted: (id: string) => call<TrustedCert[]>('trust:remove', id),
   checkUpdate: () => call<UpdateState>('update:check'),
   installUpdate: () => call<boolean>('update:install'),
+  updatePage: () => call<boolean>('update:page'),
   onUpdate: (fn: (s: UpdateState) => void) => on('update:state', fn),
   onCommand: (fn: (c: string) => void) => on('command', fn),
   onOpenPaths: (fn: (p: string[]) => void) => on('open-paths', fn)

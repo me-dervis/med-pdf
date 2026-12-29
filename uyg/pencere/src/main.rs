@@ -51,7 +51,8 @@ fn run(h: &AppHandle, channel: String, body: &[u8], done: impl FnOnce(Vec<u8>) +
 /// Çekirdeğin kullandığı yollar. Motor ve kitaplığı uygulamanın yanında durur.
 fn paths(h: &AppHandle) -> (PathBuf, PathBuf, PathBuf, PathBuf) {
     let exe = std::env::current_exe().ok().and_then(|p| p.parent().map(PathBuf::from)).unwrap_or_default();
-    let res = h.path().resource_dir().unwrap_or_else(|_| exe.clone());
+    // Linux paketinde parçalar uygulamanın yanındaki klasördedir; Tauri'nin varsaydığı yer kullanılmaz.
+    let res = if cfg!(target_os = "linux") { exe.join("kaynak") } else { h.path().resource_dir().unwrap_or_else(|_| exe.clone()) };
     let motor = exe.join(if cfg!(windows) { "medpdf-motor.exe" } else { "medpdf-motor" });
     let lib = res.join(if cfg!(windows) { "embedpdf.dll" } else if cfg!(target_os = "macos") { "libembedpdf.dylib" } else { "libembedpdf.so" });
     #[cfg(feature = "sinama")]
@@ -84,21 +85,25 @@ fn setup(h: &AppHandle) -> tauri::Result<()> {
     let mut args = "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --lang=tr".to_string();
     #[cfg(feature = "sinama")]
     if let Ok(p) = std::env::var("MEDPDF_TEST_PORT") { args += &format!(" --remote-debugging-port={p}") }
-    let w = Arc::new(Pencerem::new(h.clone(), veri.clone(), args.clone(), light));
+    let w = Arc::new(Pencerem::new(h.clone(), #[cfg(windows)] pencere::Gizli { veri: veri.clone(), args: args.clone(), ..Default::default() }, light));
     let deneme = cfg!(feature = "sinama") && std::env::var_os("MEDPDF_TEST_DIR").is_some();
     let ort = Ortam::new(motor, lib, veri.clone(), gecici(&veri), kaynak, &h.package_info().version.to_string(), deneme, w.clone());
     let a = Uygulama::new(ort);
-    a.open_from_system(pdf_args(std::env::args().skip(1), &std::env::current_dir().unwrap_or_default()));
+    #[allow(unused_mut)]
+    let mut asked = pdf_args(std::env::args().skip(1), &std::env::current_dir().unwrap_or_default());
     #[cfg(target_os = "macos")]
-    a.open_from_system(mac::take_early());
-    let idle = a.idle();
+    asked.extend(mac::take_early());
+    // Dosyayla açılmadıysa; geri gelen oturum sayılmaz.
+    let idle = asked.is_empty();
+    a.open_from_system(asked);
     let _ = APP.set(a.clone());
     h.manage(w.clone());
     #[cfg(target_os = "macos")]
-    mac::menu(h)?;
-    // Pencerenin kendi deposu henüz yoksa eski sürümün seçimleri bir kez aktarılır.
+    { mac::menu(h)?; mac::watch_quit(h); }
+    // Eski sürümün seçimleri bir kez aktarılır; sayfa açılana kadar aktarılmış sayılmaz.
     let script = include_str!("kopru.js").replace("%PLATFORM%", platform()).replace("/*SINAMA*/", if deneme { "window.__medpdfCagir = call" } else { "" });
-    let first = !veri.join("webview").exists();
+    let moved = veri.join(cekirdek::eski::GECTI);
+    let first = !moved.exists();
     let old = if first { cekirdek::eski::choices(&veri, &gecici(&veri)) } else { Default::default() };
     let carry = if old.is_empty() { String::new() } else { format!("if(window.top===window&&!localStorage.getItem('gecis')){{for(const [k,v] of Object.entries({}))localStorage.setItem(k,v);localStorage.setItem('gecis','1')}}", serde_json::Value::Object(old)) };
     #[allow(unused_mut)]
@@ -111,7 +116,7 @@ fn setup(h: &AppHandle) -> tauri::Result<()> {
         .general_autofill_enabled(false).devtools(cfg!(debug_assertions)).focused(!deneme)
         // Arayüz kendi sayfasından başka yere gidemez, yeni pencere açamaz, dosya indiremez.
         .on_navigation(|u| u.scheme() == "tauri" || u.host_str() == Some("tauri.localhost") || cfg!(feature = "sinama") && u.scheme() == "about").on_new_window(|_, _| tauri::webview::NewWindowResponse::Deny).on_download(|_, _| false)
-        .on_page_load(|_, p| if p.event() == tauri::webview::PageLoadEvent::Started { app().reloaded() });
+        .on_page_load(move |_, p| match p.event() { tauri::webview::PageLoadEvent::Started => app().reloaded(), _ => if first { let _ = std::fs::write(&moved, ""); } });
     #[cfg(target_os = "macos")]
     { b = b.title_bar_style(tauri::TitleBarStyle::Overlay).hidden_title(true); }
     #[cfg(not(target_os = "macos"))]
@@ -122,6 +127,8 @@ fn setup(h: &AppHandle) -> tauri::Result<()> {
     let win = b.build()?;
     #[cfg(windows)]
     win::attach(&win);
+    #[cfg(target_os = "linux")]
+    linux::spelling(&win);
     a.start();
     #[cfg(target_os = "macos")]
     if idle { let (h, v) = (h.clone(), veri); std::thread::spawn(move || mac::offer_move(&h, &v)); }
@@ -151,20 +158,22 @@ fn main() {
     let mut b = tauri::Builder::default();
     if !(cfg!(feature = "sinama") && std::env::var_os("MEDPDF_TEST_DIR").is_some()) { b = b.plugin(single) }
     #[cfg(not(windows))]
-    { b = b.register_uri_scheme_protocol(web::SEMA, |c, r| if c.webview_label().starts_with("web-") { web::file(r.uri()) } else { tauri::http::Response::builder().status(403).body(vec![]).unwrap() }) }
+    { b = b.register_uri_scheme_protocol(web::SEMA, |c, r| if c.webview_label().starts_with(web::YEREL) { web::file(r.uri()) } else { tauri::http::Response::builder().status(403).body(vec![]).unwrap() }) }
     let h = b.invoke_handler(handle).on_window_event(on_window)
-        .register_asynchronous_uri_scheme_protocol("medpdf-print", |c, r, out| { let p = c.app_handle().state::<Arc<Pencerem>>().inner().clone(); std::thread::spawn(move || out.respond(p.print_page(r.uri().path()))); })
-        .setup(|a| { setup(a.handle())?; Ok(()) })
-        .build(tauri::generate_context!()).expect("pencere açılamadı");
-    h.run(|_, e| match e {
+        .setup(|a| { setup(a.handle())?; Ok(()) });
+    // Yazdırma yardımcısı açılamazsa sayfaların dizildiği gizli pencere.
+    #[cfg(windows)]
+    let h = h.register_asynchronous_uri_scheme_protocol("medpdf-print", |c, r, out| { let p = c.app_handle().state::<Arc<Pencerem>>().inner().clone(); std::thread::spawn(move || out.respond(p.print_page(r.uri().path()))); });
+    let h = h.build(tauri::generate_context!()).expect("pencere açılamadı");
+    h.run(|h, e| match e {
         #[cfg(any(target_os = "macos", target_os = "ios"))]
         RunEvent::Opened { urls } => { if let Some(a) = APP.get() { a.open_from_system(urls.iter().filter_map(|u| u.to_file_path().ok()).collect()) } else { mac::early(urls.iter().filter_map(|u| u.to_file_path().ok()).collect()) } }
         RunEvent::Exit => {
             let Some(a) = APP.get() else { return };
             a.ort.cancel();
             a.exit();
-            // İnmiş güncelleme, uygulama kapanırken sessizce kurulur.
-            if a.tercih.on("autoUpdate") && !a.guncel.started() { let _ = a.guncel.install(true); }
+            // İnmiş güncelleme, kullanıcı uygulamayı kapatınca sessizce kurulur. Bilgisayar kapanırken ya da oturum biterken kurulmaz; yarıda kalırdı.
+            if h.state::<Arc<Pencerem>>().quitting.load(SeqCst) && a.tercih.on("autoUpdate") && !a.guncel.started() { let _ = a.guncel.install(true); }
         }
         _ => {}
     });

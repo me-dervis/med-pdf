@@ -162,6 +162,26 @@ test('güncelleme hazır olunca tek düğmeyle kurulur, sürerken yapılacak iş
   expect(await button('Şimdi güncelle').count()).toBe(0)
 })
 
+test('güncelleme alınamazsa ya da paketle kuruluysa indirme sayfası açılabilir; kapalıyken "Çıkarken kur" denmez', async () => {
+  await launch()
+  await button('Güncelleme', true).click()
+  await page.getByText('Güncelleme kaynağı tanımlı değil').waitFor()
+  await host('send', 'update:state', { phase: 'error', message: 'Güncelleme başlatılamadı.' })
+  await button('İndirme sayfasını aç').waitFor()
+  await host('send', 'update:state', { phase: 'available', version: '9.9.9', notes: 'Not' })
+  await page.getByText('kendini yenileyemez').waitFor()
+  await button('İndirme sayfasını aç').click()
+  await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: '' })
+  await button('Çıkarken kur').click()
+  await menu('Tercihler')
+  await page.getByLabel('Güncellemeleri kendiliğinden indir').uncheck()
+  await button('Kaydet', true).click()
+  await page.locator('.preferences').waitFor({ state: 'detached' })
+  await button('9.9.9 hazır').click()
+  await button('Sonra', true).waitFor()
+  expect(await button('Çıkarken kur').count()).toBe(0)
+})
+
 test('Mac’te uygulama yerinde yenilenemiyorsa ne yapılacağı adım adım yazar', async () => {
   await launch()
   await button('Güncelleme').waitFor()

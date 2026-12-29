@@ -1,8 +1,11 @@
 //! Çekirdeğin pencereden istedikleri, Tauri ile.
 use crate::{ANA, frame};
 use cekirdek::belge::Belge;
-use cekirdek::ileti::{Bayt, Deger, Sonuc, hata};
+#[cfg(windows)]
+use cekirdek::ileti::hata;
+use cekirdek::ileti::{Bayt, Deger, Sonuc};
 use cekirdek::pencere::{Hedef, Pano, Pencere, Secim, Soru, WebSecenek};
+#[cfg(windows)]
 use cekirdek::yazdir::page_jpeg;
 use serde_json::{Value, json};
 use std::collections::HashMap;
@@ -15,10 +18,14 @@ use tauri::{AppHandle, Manager, WebviewWindow};
 
 type Bekleyen = (Bayt, Sender<Option<Vec<u8>>>);
 /// Yazdırma penceresinin sayfaları: belge ve hazırlanamayan sayfa oldu mu.
+#[cfg(windows)]
 type Yazdirilan = (Arc<Belge>, bool);
-pub struct Pencerem { pub h: AppHandle, veri: PathBuf, args: String, pub light: AtomicBool, pub quitting: AtomicBool, full: AtomicBool, big: AtomicBool, resim: Mutex<HashMap<u64, Bekleyen>>, sayac: AtomicU64, yazdir: Mutex<Option<Yazdirilan>> }
+#[cfg(windows)]
+#[derive(Default)]
+pub struct Gizli { pub veri: PathBuf, pub args: String, pub sayfa: Mutex<Option<Yazdirilan>> }
+pub struct Pencerem { pub h: AppHandle, #[cfg(windows)] pub gizli: Gizli, pub light: AtomicBool, pub quitting: AtomicBool, full: AtomicBool, big: AtomicBool, resim: Mutex<HashMap<u64, Bekleyen>>, sayac: AtomicU64 }
 impl Pencerem {
-    pub fn new(h: AppHandle, veri: PathBuf, args: String, light: bool) -> Pencerem { Pencerem { h, veri, args, light: light.into(), quitting: false.into(), full: false.into(), big: false.into(), resim: Mutex::default(), sayac: 1.into(), yazdir: Mutex::default() } }
+    pub fn new(h: AppHandle, #[cfg(windows)] gizli: Gizli, light: bool) -> Pencerem { Pencerem { h, #[cfg(windows)] gizli, light: light.into(), quitting: false.into(), full: false.into(), big: false.into(), resim: Mutex::default(), sayac: 1.into() } }
     pub fn win(&self) -> Option<WebviewWindow> { self.h.get_webview_window(ANA) }
     /// Pencere kitinin ana iş parçacığında çalışması gereken işler.
     fn main<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Option<T> { let (tx, rx) = channel(); self.h.run_on_main_thread(move || { let _ = tx.send(f()); }).ok()?; rx.recv().ok() }
@@ -46,33 +53,35 @@ impl Pencerem {
         }
         Some(Ok(Deger::default()))
     }
-    /// Gizli yazdırma penceresinin sayfaları (Windows yardımcısı yokken ve diğer sistemlerde).
+    /// Gizli yazdırma penceresinin sayfaları (Windows yardımcısı yokken).
+    #[cfg(windows)]
     pub fn print_page(&self, path: &str) -> tauri::http::Response<Vec<u8>> {
         let answer = |code: u16, kind: &str, b: Vec<u8>| tauri::http::Response::builder().status(code).header("content-type", kind).body(b).unwrap();
-        let Some((d, _)) = self.yazdir.lock().unwrap().clone() else { return answer(404, "text/plain", vec![]) };
+        let Some((d, _)) = self.gizli.sayfa.lock().unwrap().clone() else { return answer(404, "text/plain", vec![]) };
         let Ok(n) = path.trim_start_matches('/').parse::<usize>() else {
             let pages = d.pages();
             let css: String = pages.iter().enumerate().map(|(i, p)| format!("@page p{i}{{size:{}pt {}pt;margin:0}}#p{i}{{page:p{i};width:{}pt;height:{}pt}}", p.width, p.height, p.width, p.height - 0.5)).collect();
             let body: String = (0..pages.len()).map(|i| format!("<div id=\"p{i}\"><img src=\"/{i}\"></div>")).collect();
             return answer(200, "text/html; charset=utf-8", format!("<!doctype html><meta charset=\"utf-8\"><style>body{{margin:0}}div{{break-after:page;overflow:hidden}}div:last-child{{break-after:auto}}img{{width:100%;height:100%;display:block}}{css}</style>{body}").into_bytes())
         };
-        match page_jpeg(&d, n, 200.0) { Ok(b) => answer(200, "image/jpeg", b), Err(_) => { if let Some(y) = &mut *self.yazdir.lock().unwrap() { y.1 = true } answer(500, "text/plain", vec![]) } }
+        match page_jpeg(&d, n, 200.0) { Ok(b) => answer(200, "image/jpeg", b), Err(_) => { if let Some(y) = &mut *self.gizli.sayfa.lock().unwrap() { y.1 = true } answer(500, "text/plain", vec![]) } }
     }
     /// Sayfalar gizli bir pencereye dizilir; biri bile hazırlanamazsa yazdırılmaz.
+    #[cfg(windows)]
     pub fn prepare(&self, d: &Arc<Belge>) -> Sonuc<WebviewWindow> {
-        { let mut y = self.yazdir.lock().unwrap(); if y.is_some() { return hata("Başka bir yazdırma sürüyor.") } *y = Some((d.clone(), false)) }
-        for (l, w) in self.h.webview_windows() { if l != ANA { let _ = w.destroy(); } }
+        { let mut y = self.gizli.sayfa.lock().unwrap(); if y.is_some() { return hata("Başka bir yazdırma sürüyor.") } *y = Some((d.clone(), false)) }
+        for (l, w) in self.h.webview_windows() { if l.starts_with("yazdir-") { let _ = w.destroy(); } }
         let (tx, rx) = channel();
-        let url = if cfg!(windows) { "http://medpdf-print.localhost/" } else { "medpdf-print://localhost/" };
+        let url = "http://medpdf-print.localhost/";
         let made = tauri::WebviewWindowBuilder::new(&self.h, format!("yazdir-{}", self.sayac.fetch_add(1, SeqCst)), tauri::WebviewUrl::CustomProtocol(url.parse().unwrap())).visible(false).focused(false).disable_javascript()
-            .data_directory(self.veri.join("webview")).additional_browser_args(&self.args).on_page_load(move |_, p| if p.event() == tauri::webview::PageLoadEvent::Finished { let _ = tx.send(()); }).build();
+            .data_directory(self.gizli.veri.join("webview")).additional_browser_args(&self.gizli.args).on_page_load(move |_, p| if p.event() == tauri::webview::PageLoadEvent::Finished { let _ = tx.send(()); }).build();
         let r = made.map_err(|_| "Yazdırma penceresi açılamadı.".into()).and_then(|w| {
             let loaded = rx.recv_timeout(Duration::from_secs(600)).is_ok();
-            if loaded && self.yazdir.lock().unwrap().as_ref().is_some_and(|y| !y.1) { return Ok(w) }
+            if loaded && self.gizli.sayfa.lock().unwrap().as_ref().is_some_and(|y| !y.1) { return Ok(w) }
             let _ = w.destroy();
             hata("Bazı sayfalar yazdırmaya hazırlanamadı; boş sayfa çıkmasın diye yazdırma durduruldu.")
         });
-        self.yazdir.lock().unwrap().take();
+        self.gizli.sayfa.lock().unwrap().take();
         r
     }
     fn dialog(&self, title: &str, filter: Option<(&str, Vec<String>)>) -> rfd::AsyncFileDialog {
@@ -82,6 +91,14 @@ impl Pencerem {
         if let Some((n, l)) = filter { d = d.add_filter(n, &l) }
         d
     }
+}
+/// Sistemin o iş için kullandığı programı açar. Mac ve Linux'ta açılamadığı, başlatıcının dönüş değerinden anlaşılır; uzun sürerse açılmış sayılır.
+fn launch(what: &std::ffi::OsStr) -> bool {
+    if cfg!(windows) { return open::that_detached(what).is_ok() }
+    let (tx, rx) = channel();
+    let what = what.to_owned();
+    std::thread::spawn(move || tx.send(open::that(what).is_ok()));
+    rx.recv_timeout(Duration::from_secs(4)).unwrap_or(true)
 }
 fn wait<T: Default>(rx: Option<Receiver<T>>) -> T { rx.and_then(|r| r.recv().ok()).unwrap_or_default() }
 /// Pencere ana iş parçacığında açılır, yanıtı burada beklenir.
@@ -101,16 +118,10 @@ impl Pencere for Pencerem {
         if let Some(n) = deneme::ask::<usize>("box", json!({ "message": q.message, "detail": q.detail, "buttons": q.buttons, "cancelId": q.cancel })) { return n }
         #[cfg(windows)]
         return crate::win::ask(self.handle(), q);
-        #[cfg(not(windows))]
-        {
-            use rfd::{MessageButtons as B, MessageDialogResult as R, MessageLevel as L};
-            let b: Vec<String> = q.buttons.iter().map(|s| s.to_string()).collect();
-            let mut d = rfd::AsyncMessageDialog::new().set_title(&q.message).set_description(&q.detail).set_level(if q.kind == cekirdek::pencere::Tur::Uyari { L::Warning } else { L::Info })
-                .set_buttons(match &b[..] { [a] => B::OkCustom(a.clone()), [a, c] => B::OkCancelCustom(a.clone(), c.clone()), [a, c, e, ..] => B::YesNoCancelCustom(a.clone(), c.clone(), e.clone()), [] => B::Ok });
-            if let Some(w) = self.win() { d = d.set_parent(&w) }
-            let r: R = { let (tx, rx) = channel(); let _ = self.h.run_on_main_thread(move || { let f = d.show(); std::thread::spawn(move || { let _ = tx.send(tauri::async_runtime::block_on(f)); }); }); rx.recv().unwrap_or(R::Cancel) };
-            match r { R::Custom(s) => b.iter().position(|x| *x == s).unwrap_or(q.cancel), R::Ok | R::Yes => 0, _ => q.cancel }
-        }
+        #[cfg(target_os = "macos")]
+        return crate::mac::ask(&self.h, self.win(), q);
+        #[cfg(target_os = "linux")]
+        return crate::linux::ask(&self.h, self.win(), q);
     }
     fn pick(&self, s: &Secim) -> Vec<PathBuf> {
         if let Some(l) = deneme::ask("open", json!({ "title": s.title, "many": s.many, "folder": s.folder })) { return l }
@@ -128,15 +139,15 @@ impl Pencere for Pencerem {
         dialog!(self, d => d.save_file()).map(|f: rfd::FileHandle| f.path().to_path_buf())
     }
     fn send(&self, channel: &str, v: &Value) { if deneme::send(channel, v) { return } if let Some(w) = self.win() { let _ = w.eval(format!("window.__medpdfOlay?.({},{v})", json!(channel))); } }
-    fn open_path(&self, p: &Path) -> bool { deneme::ask::<bool>("openPath", json!({ "path": p })).unwrap_or_else(|| open::that_detached(p).is_ok()) }
-    fn open_url(&self, url: &str) -> bool { deneme::ask::<bool>("openExternal", json!({ "url": url })).unwrap_or_else(|| open::that_detached(url).is_ok()) }
+    fn open_path(&self, p: &Path) -> bool { deneme::ask::<bool>("openPath", json!({ "path": p })).unwrap_or_else(|| launch(p.as_os_str())) }
+    fn open_url(&self, url: &str) -> bool { deneme::ask::<bool>("openExternal", json!({ "url": url })).unwrap_or_else(|| launch(url.as_ref())) }
     fn show_in_folder(&self, p: &Path) {
         #[cfg(windows)]
         crate::win::show_in_folder(p);
         #[cfg(target_os = "macos")]
         let _ = std::process::Command::new("open").arg("-R").arg(p).spawn();
         #[cfg(target_os = "linux")]
-        if let Some(d) = p.parent() { let _ = open::that_detached(d); }
+        crate::linux::show_in_folder(p);
     }
     fn clipboard(&self) -> Pano {
         if let Some(v) = deneme::ask::<Value>("clipboard", Value::Null).and_then(|v| v.as_str().map(String::from)) { return Pano::Yazi(v) }
@@ -163,10 +174,17 @@ impl Pencere for Pencerem {
         return crate::linux::web_pdf(&self.h, t, o);
     }
     fn print(&self, d: &Arc<Belge>) -> Sonuc<()> {
+        #[cfg(target_os = "macos")]
+        return crate::mac::print(&self.h, self.win(), d, None);
+        #[cfg(target_os = "linux")]
+        return crate::linux::print(&self.h, self.win(), d, None);
+        #[cfg(windows)]
+        {
         let w = self.prepare(d)?;
         // Yazdırma penceresi açıkken sayfalar durmalı; gizli pencere bir sonraki yazdırmaya ya da çıkışa kadar kalır.
         if w.print().is_err() { let _ = w.destroy(); return hata("Yazdırılamadı. Yazıcı bağlantısını kontrol et.") }
         Ok(())
+        }
     }
     fn handle(&self) -> i64 {
         #[cfg(windows)]

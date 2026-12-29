@@ -67,7 +67,7 @@ fn fetch_up_to(u: &str, limit: u64) -> Sonuc<Yanit> {
     if !matches!(u.scheme(), "http" | "https") { return hata(GENEL) }
     let _ = (u.set_username(""), u.set_password(None));
     let why = |e: ureq::Error| -> crate::ileti::Hata { match e { ureq::Error::HostNotFound => YOK, ureq::Error::Io(e) if e.to_string().contains("lookup address") || matches!(e.raw_os_error(), Some(11001 | 11004)) => YOK, ureq::Error::Timeout(_) => SURE, ureq::Error::TooManyRedirects | ureq::Error::RedirectFailed => DONGU, e if format!("{e:?}").to_ascii_lowercase().contains("cert") => SERTIFIKA, ureq::Error::ConnectionFailed | ureq::Error::Io(_) => BAGLANTI, ureq::Error::BodyExceedsLimit(_) => return format!("Bu adresteki PDF {} MB’tan büyük. Tarayıcınla indirip MED-PDF’te aç.", limit >> 20).into(), _ => GENEL }.into() };
-    let r = crate::guncelle::agent().get(u.as_str()).config().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(180))).build().call().map_err(why)?;
+    let r = crate::guncelle::agent(u.as_str()).get(u.as_str()).config().http_status_as_error(false).timeout_global(Some(std::time::Duration::from_secs(180))).build().call().map_err(why)?;
     let code = r.status().as_u16() as i32;
     let pdf = code < 400 && r.headers().get("content-type").and_then(|v| v.to_str().ok()).is_some_and(|v| v.split(';').next().unwrap_or("").trim().eq_ignore_ascii_case("application/pdf"));
     let head = |k: &str| r.headers().get(k).and_then(|v| v.to_str().ok()).unwrap_or("").to_ascii_lowercase();

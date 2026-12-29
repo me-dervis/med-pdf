@@ -3,6 +3,7 @@ use crate::app;
 use crate::pencere::Pencerem;
 use cekirdek::belge::Belge;
 use cekirdek::ileti::{Deger, Sonuc, hata};
+#[cfg(windows)]
 use cekirdek::yazdir;
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Read, Write};
@@ -30,8 +31,18 @@ pub fn own(p: &Pencerem, channel: &str, a: &Deger) -> Sonuc<Deger> {
         "deneme:edit" => doc(0)?.edit(a.at(1), false)?.into(),
         "deneme:kill" => { doc(0)?.motor.kill(); Deger::default() }
         "deneme:stop" => { doc(0)?.motor.close(); Deger::default() }
+        #[cfg(windows)]
         "deneme:preparePrint" => { p.prepare(&doc(0)?)?; Deger::default() }
         "deneme:back" => if p.light.load(std::sync::atomic::Ordering::SeqCst) { "#ffffff" } else { "#25292a" }.into(),
+        #[cfg(target_os = "macos")]
+        "deneme:print" => { crate::mac::print(&p.h, Some(w), &doc(0)?, Some(PathBuf::from(a.at(1).str())))?; true.into() }
+        #[cfg(target_os = "macos")]
+        "deneme:bitir" => { crate::mac::terminate(&p.h); Deger::default() }
+        #[cfg(target_os = "macos")]
+        "deneme:tuslar" => { let l: Vec<String> = a.v[0].as_array().into_iter().flatten().filter_map(|v| v.as_str().map(String::from)).collect(); serde_json::json!(crate::mac::keys(&p.h, l, a.v[1].as_u64().unwrap_or(0) as usize)).into() }
+        #[cfg(target_os = "linux")]
+        "deneme:print" => { crate::linux::print(&p.h, Some(w), &doc(0)?, Some(PathBuf::from(a.at(1).str())))?; true.into() }
+        #[cfg(windows)]
         "deneme:print" => yazdir::with_preview(&a_.ort, &*doc(0)?, Some(&PathBuf::from(a.at(1).str())))?.into(),
         "deneme:send" => { cekirdek::pencere::Pencere::send(p, a.at(0).str(), &a.v[1]); Deger::default() }
         "deneme:size" => { let _ = w.set_size(tauri::LogicalSize::new(a.v[0].as_f64().unwrap_or(1280.0), a.v[1].as_f64().unwrap_or(860.0))); Deger::default() }

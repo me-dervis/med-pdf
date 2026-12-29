@@ -11,4 +11,5 @@ pub mod pencere;
 pub mod surec;
 pub mod tercih;
 pub mod uygulama;
+pub mod vekil;
 pub mod yazdir;

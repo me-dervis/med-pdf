@@ -1,11 +1,13 @@
 //! Kurulu Microsoft Office ya da LibreOffice ile belgeyi PDF'e çevirir, Outlook'ta taslak açar, tarayıcıdan sayfa alır. Dosyadaki makrolar çalıştırılmaz.
 use crate::araclar::belge_disi::decode_text;
-use crate::dosya::{base, ext, stem, uuid};
+use crate::dosya::{base, ext, is_foreign, stem, uuid};
 use crate::ileti::{Bayt, Sonuc, hata};
+use crate::pencere::{Soru, Tur};
 use crate::surec::{Ortam, command};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::{Duration, Instant};
 
 fn kind_of(e: &str) -> Option<&'static str> {
@@ -33,10 +35,15 @@ fn powershell(script: &str, env: &[(&str, &str)], limit: u64) -> Result<String, 
     run(command("powershell.exe").args(["-NoProfile", "-NonInteractive", "-Sta", "-EncodedCommand", &STANDARD.encode(b)]).envs(env.iter().copied()), Duration::from_secs(limit))
 }
 // 3: makrolar kapalı. Parola sorusu pencerede kalmasın diye boşa bir parola verilir; korumalı dosya hata döner.
-const WORD: &str = "$a=New-Object -ComObject Word.Application;try{$a.Visible=$false;$a.DisplayAlerts=0;$a.AutomationSecurity=3
-$d=$a.Documents.Open($env:M_IN,$false,$true,$false,'-');$d.ExportAsFixedFormat($env:M_OUT,17);$d.Close([ref]0)}finally{$a.Quit([ref]0)}";
-const EXCEL: &str = "$a=New-Object -ComObject Excel.Application;try{$a.Visible=$false;$a.DisplayAlerts=$false;$a.AutomationSecurity=3;$a.AskToUpdateLinks=$false
-$b=$a.Workbooks.Open($env:M_IN,0,$true,5,'-');$b.ExportAsFixedFormat(0,$env:M_OUT);$b.Close($false)}finally{$a.Quit()}";
+// Kullanıcı bu sırada kendi dosyasını aynı pencerede açtıysa program kapatılmaz, görünür yapılır. Yeni sürecin numarası, takılırsa kapatılabilsin diye yazılır.
+const WORD: &str = "$o=@(Get-Process WINWORD -EA 0|%{$_.Id});$a=New-Object -ComObject Word.Application;try{$a.Visible=$false;$a.DisplayAlerts=0;$a.AutomationSecurity=3
+Get-Process WINWORD -EA 0|?{$o -notcontains $_.Id}|%{$_.Id}|Set-Content $env:M_PID
+$d=$a.Documents.Open($env:M_IN,$false,$true,$false,'-');$d.ExportAsFixedFormat($env:M_OUT,17)}finally{if($d){$d.Close([ref]0)};if($a.Documents.Count -eq 0){$a.Quit([ref]0)}else{$a.Visible=$true}}";
+const EXCEL: &str = "$o=@(Get-Process EXCEL -EA 0|%{$_.Id});$a=New-Object -ComObject Excel.Application;try{$a.Visible=$false;$a.DisplayAlerts=$false;$a.AutomationSecurity=3;$a.AskToUpdateLinks=$false
+Get-Process EXCEL -EA 0|?{$o -notcontains $_.Id}|%{$_.Id}|Set-Content $env:M_PID
+$b=$a.Workbooks.Open($env:M_IN,0,$true,5,'-');$b.ExportAsFixedFormat(0,$env:M_OUT)}finally{if($b){$b.Close($false)};if($a.Workbooks.Count -eq 0){$a.Quit()}else{$a.Visible=$true;$a.DisplayAlerts=$true}}";
+/// Süresi dolan çevirinin gizli Office süreci; penceresi görünüyorsa kullanıcınındır, dokunulmaz.
+const CLOSE: &str = "$l=@(Get-Content $env:M_PID);if($l.Count -eq 1){Get-Process -Id $l[0]|?{'WINWORD','EXCEL' -contains $_.ProcessName -and $_.MainWindowHandle -eq 0}|Stop-Process -Force}";
 // PowerPoint tek süreçtir; kullanıcının açık sunusu varsa kapatılmaz.
 const POWERPOINT: &str = "$a=New-Object -ComObject PowerPoint.Application;try{$a.AutomationSecurity=3
 $p=$a.Presentations.Open($env:M_IN,-1,0,0);$p.SaveAs($env:M_OUT,32);$p.Close()}finally{if($a.Presentations.Count -eq 0){$a.Quit()}}";
@@ -99,6 +106,13 @@ fn csv_sheet(t: &str) -> Option<String> {
 }
 pub fn office_to_pdf(o: &Ortam, p: &Path) -> Sonuc<Vec<u8>> {
     let Some(kind) = kind_of(&ext(&base(p))) else { return hata("Bu dosya türü çevrilemiyor.") };
+    // Office burada Korumalı Görünüm olmadan açar; kullanıcı bunu bir kez bilerek kabul eder.
+    static ASKED: AtomicBool = AtomicBool::new(false);
+    if ext(&base(p)) != "csv" && is_foreign(p) && !ASKED.load(Relaxed) {
+        let q = Soru { kind: Tur::Soru, message: "Bu dosya internetten ya da e-postadan gelmiş. Çevrilsin mi?".into(), detail: format!("“{}” Office’te Korumalı Görünüm olmadan açılacak. Makrolar çalıştırılmaz. Gönderene güveniyorsan devam et; MED-PDF kapanana dek bir daha sorulmaz.", base(p)), buttons: &["Çevir", "Vazgeç"], default: 1, cancel: 1 };
+        if o.pencere.ask(&q) != 0 { return hata("Dosya çevrilmedi.") }
+        ASKED.store(true, Relaxed);
+    }
     let dir = o.gecici.join(format!("medpdf-ofis-{}", uuid()));
     std::fs::create_dir_all(&dir)?;
     let r = if ext(&base(p)) != "csv" { convert(kind, p, &dir) } else {
@@ -109,12 +123,12 @@ pub fn office_to_pdf(o: &Ortam, p: &Path) -> Sonuc<Vec<u8>> {
     r
 }
 fn convert(kind: &str, p: &Path, dir: &Path) -> Sonuc<Vec<u8>> {
-    let out = dir.join("cikti.pdf");
+    let (out, pid) = (dir.join("cikti.pdf"), dir.join("surec.txt"));
     let mut failure = "Bu dosyayı çevirmek için bilgisayarda Microsoft Office ya da LibreOffice kurulu olmalı.";
     if cfg!(windows) && powershell(&format!("if([type]::GetTypeFromProgID('{kind}.Application')){{'1'}}"), &[], 180).is_ok_and(|s| s.trim() == "1") {
-        match powershell(match kind { "Word" => WORD, "Excel" => EXCEL, _ => POWERPOINT }, &[("M_IN", &p.to_string_lossy()), ("M_OUT", &out.to_string_lossy())], 180) {
+        match powershell(match kind { "Word" => WORD, "Excel" => EXCEL, _ => POWERPOINT }, &[("M_IN", &p.to_string_lossy()), ("M_OUT", &out.to_string_lossy()), ("M_PID", &pid.to_string_lossy())], 180) {
             Ok(_) => if let Ok(b) = std::fs::read(&out) { return Ok(b) },
-            Err(e) => eprintln!("Office çevirisi: {e}")
+            Err(e) => { eprintln!("Office çevirisi: {e}"); if pid.exists() { let _ = powershell(CLOSE, &[("M_PID", &pid.to_string_lossy())], 30); } }
         }
         failure = "Office bu dosyayı çeviremedi. Dosya parolalı, bozuk ya da başka bir programda açık olabilir.";
     }

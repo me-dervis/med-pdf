@@ -28,12 +28,30 @@ pub fn ask(parent: i64, q: &Soru) -> usize {
     match unsafe { TaskDialogIndirect(&c, Some(&mut pressed), None, None) } { Ok(()) if pressed >= 100 => (pressed - 100) as usize, _ => q.cancel }
 }
 /// Arayüzü çizen WebView2, Windows 11'de hazır gelir; eski Windows 10 kurulumlarında eksik olabilir.
-pub fn ready() -> bool {
+fn installed() -> bool {
     let mut v = PWSTR::null();
-    if unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut v) }.is_ok() && !take(v).is_empty() { return true }
-    let q = Soru { kind: Tur::Uyari, message: "MED-PDF için Microsoft WebView2 gerekiyor".into(), detail: "Bu bilgisayarda Windows’un WebView2 bileşeni yok. Microsoft’un sayfasından kurup MED-PDF’i yeniden aç.".into(), buttons: &["İndirme sayfasını aç", "Kapat"], default: 0, cancel: 1 };
-    if ask(0, &q) == 0 { let _ = open::that_detached("https://go.microsoft.com/fwlink/p/?LinkId=2124703"); }
+    unsafe { GetAvailableCoreWebView2BrowserVersionString(PCWSTR::null(), &mut v) }.is_ok() && !take(v).is_empty()
+}
+pub fn ready() -> bool {
+    if installed() { return true }
+    let q = Soru { kind: Tur::Uyari, message: "MED-PDF için Microsoft WebView2 gerekiyor".into(), detail: "Bu bilgisayarda Windows’un WebView2 bileşeni yok. İstersen MED-PDF onu Microsoft’tan indirip kurar ve sonra açılır.".into(), buttons: &["İndir ve kur", "Kapat"], default: 0, cancel: 1 };
+    if ask(0, &q) != 0 { return false }
+    if webview2().is_some_and(|s| s) && installed() { return true }
+    let q = Soru { kind: Tur::Uyari, message: "WebView2 kurulamadı".into(), detail: "İnternet bağlantını denetle ya da Microsoft’un sayfasından elle kur, sonra MED-PDF’i yeniden aç.".into(), buttons: &["İndirme sayfasını aç", "Kapat"], default: 0, cancel: 1 };
+    if ask(0, &q) == 0 { let _ = open::that_detached("https://developer.microsoft.com/microsoft-edge/webview2/"); }
     false
+}
+const WEBVIEW2: &str = "https://go.microsoft.com/fwlink/p/?LinkId=2124703";
+/// Microsoft'un küçük kurucusunu indirip çalıştırır; ilerlemeyi kendi penceresinde gösterir.
+fn webview2() -> Option<bool> {
+    let b = cekirdek::guncelle::agent(WEBVIEW2).get(WEBVIEW2).config().https_only(true).build().call().ok()?.into_body().into_with_config().limit(64 << 20).read_to_vec().ok()?;
+    if !b.starts_with(b"MZ") { return None }
+    let dir = std::env::temp_dir().join(format!("medpdf-web-{}", cekirdek::dosya::uuid()));
+    std::fs::create_dir_all(&dir).ok()?;
+    let exe = dir.join("MicrosoftEdgeWebview2Setup.exe");
+    let r = std::fs::write(&exe, b).ok().and_then(|_| std::process::Command::new(&exe).arg("/install").status().ok()).map(|s| s.success());
+    let _ = std::fs::remove_dir_all(dir);
+    r
 }
 pub fn show_in_folder(p: &Path) {
     use std::os::windows::process::CommandExt;

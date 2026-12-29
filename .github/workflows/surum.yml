@@ -60,16 +60,22 @@ jobs:
       - if: runner.os == 'macOS'
         run: |
           app=$(ls -d dist/hazir-mac-*/$MEDPDF_AD.app); codesign --verify --deep --strict --verbose=2 "$app"
-          "$app/Contents/MacOS/$MEDPDF_AD" & pid=$!; sleep 20; screencapture -x ekran.png || true; kill -0 $pid && kill $pid
+          node uyg/betik/kirmizi.mjs yaz kirmizi.pdf
+          "$app/Contents/MacOS/$MEDPDF_AD" "$PWD/kirmizi.pdf" & pid=$!
+          for i in $(seq 1 15); do sleep 3; screencapture -x ekran.png || true; node uyg/betik/kirmizi.mjs bak ekran.png && break; done
+          pgrep -af medpdf-motor; kill -0 $pid && kill $pid
+          node uyg/betik/kirmizi.mjs bak ekran.png
       - if: runner.os == 'Linux'
         run: |
           sudo apt-get install -y imagemagick openbox x11-utils dbus >/dev/null
-          bash uyg/betik/linux-ekran.sh dist/hazir-linux-x64/${MEDPDF_AD,,}
+          # Dağıtılan dosyanın kendisi açılır; içindeki parçalar da böylece sınanır.
+          chmod +x dist/*.AppImage; APPIMAGE_EXTRACT_AND_RUN=1 bash uyg/betik/linux-ekran.sh "$(ls "$PWD"/dist/*.AppImage)"
           # Kurulan paket de açılmalı.
           sudo apt-get install -y ./dist/*.deb
-          xvfb-run -a ${MEDPDF_AD,,} & sleep 15
-          pgrep -af "/opt/$MEDPDF_AD|^${MEDPDF_AD,,}"
-          pkill -f "medpdf-motor|${MEDPDF_AD,,}$" || true
+          bash uyg/betik/linux-ekran.sh ${MEDPDF_AD,,} ekran-deb
+          # Gereken parça yoksa başlatıcı sessiz kalmamalı.
+          mkdir eksik && cp uyg/betik/linux-baslat.sh eksik/med-pdf && printf '#!/bin/bash\necho "libwebkit2gtk-4.1.so.0 => not found"\n' > eksik/ldd && chmod +x eksik/*
+          if PATH="$PWD/eksik:/usr/bin:/bin" DISPLAY= eksik/med-pdf 2>ileti.txt; then exit 1; fi; grep -q 'apt install libwebkit2gtk-4.1-0' ileti.txt
           sudo apt-get remove -y ${MEDPDF_AD,,}
           if command -v ${MEDPDF_AD,,}; then exit 1; fi
       # Yayındaki sürüm güncellenince menü çıkmamalı, uygulama yeni sürümle yeniden açılmalı.
@@ -89,10 +95,10 @@ jobs:
           node uyg/betik/testler.mjs
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: 'test-${{ matrix.platform }}', path: "test-results\nekran*.png" }
+        with: { overwrite: true, name: 'test-${{ matrix.platform }}', path: "test-results\nekran*.png" }
       - uses: actions/upload-artifact@v4
         if: always() # testi kalan paket de incelenebilsin; yayın yine hepsinin geçmesini bekler
-        with: { name: 'paket-${{ matrix.platform }}', path: "dist/MED-PDF*\ndist/latest*.yml", if-no-files-found: error }
+        with: { overwrite: true, name: 'paket-${{ matrix.platform }}', path: "dist/MED-PDF*\ndist/latest*.yml", if-no-files-found: error }
   # Dört platformun testleri de geçmeden taslak oluşmaz.
   yayin:
     needs: build

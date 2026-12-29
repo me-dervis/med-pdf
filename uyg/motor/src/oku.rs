@@ -10,7 +10,8 @@ pub struct Oku<'a> { pub b: &'a [u8], pub i: usize }
 impl<'a> Oku<'a> {
     pub fn at(b: &'a [u8], i: usize) -> Oku<'a> { Oku { b, i: i.min(b.len()) } }
     fn rest(&self) -> &'a [u8] { &self.b[self.i..] }
-    pub fn skip(&mut self) { while let Some(&c) = self.b.get(self.i) { if space(c) { self.i += 1 } else if c == b'%' { while self.b.get(self.i).is_some_and(|c| *c != 10 && *c != 13) { self.i += 1 } } else { break } } }
+    /// Boşlukları ve açıklamaları geçer. `%%EOF`tan hemen sonra, satır atlamadan yeni nesne başlayabilir (sonradan eklenmiş bölüm).
+    pub fn skip(&mut self) { while let Some(&c) = self.b.get(self.i) { if space(c) { self.i += 1 } else if self.rest().starts_with(b"%%EOF") { self.i += 5 } else if c == b'%' { while self.b.get(self.i).is_some_and(|c| *c != 10 && *c != 13) { self.i += 1 } } else { break } } }
     pub fn word(&mut self, w: &str) -> bool { let ok = self.rest().starts_with(w.as_bytes()); if ok { self.i += w.len() } ok }
     pub fn digits(&mut self) -> Option<u64> {
         let n = self.rest().iter().take_while(|c| c.is_ascii_digit()).count();
@@ -217,6 +218,7 @@ mod tests {
     #[test]
     fn last_one_wins() {
         let f = Dosya::scan(b"%PDF-1.4\n1 0 obj<</Type/Catalog>>endobj 2 0 obj<</Length 9 0 R>>stream\nx 7 0 obj\nendstream endobj\nxref\n0 2\n0000000000 65535 f \n0000000009 00000 n \ntrailer<</Root 1 0 R>>startxref 5 %%EOF\n2 0 obj 5 endobj trailer<</Root 1 0 R/Prev 5>>").unwrap();
+        assert_eq!(Dosya::scan(b"%PDF-1.4\n2 0 obj 4 endobj trailer<</Root 1 0 R>>startxref 5\n%%EOF2 0 obj 5 endobj\ntrailer<</Root 1 0 R/Prev 5>>").unwrap().get(2), Some(&Object::Integer(5)));
         assert_eq!((f.last(), f.get(2)), (2, Some(&Object::Integer(5))));
         assert!(f.root().is_some());
     }

@@ -3,6 +3,9 @@ use rusty_leveldb::{CompressorId, DB, LdbIterator, Options, compressor::SnappyCo
 use serde_json::{Map, Value};
 use std::path::Path;
 
+/// Seçimler yeni pencereye geçince bu dosya yazılır.
+pub const GECTI: &str = "gecis.txt";
+
 /// Eski depodaki anahtarlar. Depo yoksa ya da okunamazsa boştur; asıl klasöre dokunulmaz, kopyası okunur.
 pub fn choices(veri: &Path, gecici: &Path) -> Map<String, Value> {
     let from = veri.join("Local Storage/leveldb");

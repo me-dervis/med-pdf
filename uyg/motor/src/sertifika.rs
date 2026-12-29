@@ -123,7 +123,7 @@ impl Sert {
         let mut exts = vec![];
         for x in f.iter().filter(|x| x.tag == 0xa3) { for e in x.inner()?.kids()? {
             let p = e.kids()?;
-            exts.push(Uzanti { id: p.first()?.oid()?, critical: p[1].tag == 1 && p[1].body != [0], value: p.last()?.is(4)?.body.to_vec() });
+            exts.push(Uzanti { id: p.first()?.oid()?, critical: p.get(1)?.tag == 1 && p.get(1)?.body != [0], value: p.last()?.is(4)?.body.to_vec() });
         } }
         let (issuer, subject, spki) = (at(2)?.raw, at(4)?.raw, at(5)?);
         Some(Sert {
@@ -141,6 +141,12 @@ impl Sert {
     pub fn can_sign(&self) -> bool { self.usage() & 0xc0 != 0 }
     pub fn ca(&self) -> bool { self.usage() & 4 != 0 && self.ext("2.5.29.19").is_some_and(|v| first(v).and_then(|o| o.inner()).is_some_and(|o| o.tag == 1 && o.body != [0])) }
     pub fn extended(&self, id: &str) -> bool { self.ext("2.5.29.37").and_then(|v| first(v)?.kids()).is_some_and(|l| l.iter().any(|o| o.oid().as_deref() == Some(id))) }
+    /// Belge imzalayabilir mi? Yalnızca web sunucuları için verilmiş sertifika, kökü tanınsa da kişiyi kanıtlamaz.
+    pub fn for_documents(&self) -> bool {
+        let uses: Vec<String> = self.ext("2.5.29.37").and_then(|v| first(v)?.kids()).unwrap_or_default().iter().filter_map(|o| o.oid()).collect();
+        let web = |id: &str| id == "1.3.6.1.5.5.7.3.1" || id == "1.3.6.1.5.5.7.3.2";
+        self.can_sign() && !(self.extended("1.3.6.1.5.5.7.3.1") && uses.iter().all(|u| web(u)))
+    }
     pub fn key_id(&self) -> Option<&[u8]> { self.ext("2.5.29.14").and_then(|v| Some(first(v)?.is(4)?.body)) }
     pub fn name(&self) -> String { common_name(&self.subject) }
     pub fn issuer_name(&self) -> String { common_name(&self.issuer) }

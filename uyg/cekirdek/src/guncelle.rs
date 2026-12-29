@@ -44,11 +44,12 @@ pub fn pick(files: &[Dosya], os: &str, arm: bool) -> Option<Dosya> {
     let end = match os { "windows" => ".exe", "macos" => ".dmg", _ => ".AppImage" };
     files.iter().find(|f| f.url.to_ascii_lowercase().ends_with(&end.to_ascii_lowercase()) && (os != "macos" || f.url.to_ascii_lowercase().contains("arm64") == arm)).cloned()
 }
-pub fn agent() -> &'static ureq::Agent {
-    static AGENT: std::sync::OnceLock<ureq::Agent> = std::sync::OnceLock::new();
-    AGENT.get_or_init(|| ureq::Agent::new_with_config(ureq::Agent::config_builder().tls_config(ureq::tls::TlsConfig::builder().provider(TLS).root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(30))).user_agent("MED-PDF").build()))
+/// Bu adrese gidecek bağlantı; sistemin ara sunucusu varsa onun üzerinden. Bir dakika hiç veri gelmezse bağlantı kopmuş sayılır.
+pub fn agent(url: &str) -> ureq::Agent {
+    ureq::Agent::new_with_config(ureq::Agent::config_builder().proxy(crate::vekil::for_url(url)).timeout_per_read(Some(Duration::from_secs(60))).tls_config(ureq::tls::TlsConfig::builder().provider(TLS).root_certs(ureq::tls::RootCerts::PlatformVerifier).build()).timeout_connect(Some(Duration::from_secs(20))).timeout_recv_response(Some(Duration::from_secs(30))).user_agent("MED-PDF").build())
 }
-fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> { agent().get(url).call().map_err(|e| e.to_string()) }
+/// Güncelleme yalnızca güvenli bağlantıyla alınır; yönlendirmeler de.
+fn get(url: &str) -> Result<ureq::http::Response<ureq::Body>, String> { agent(url).get(url).config().https_only(!url.starts_with("http://127.0.0.1:")).build().call().map_err(|e| e.to_string()) }
 fn sum(p: &Path) -> Option<String> { let mut f = std::fs::File::open(p).ok()?; let mut h = Sha512::new(); let mut b = vec![0; 1 << 20]; loop { let n = f.read(&mut b).ok()?; if n == 0 { break } h.update(&b[..n]) } Some(STANDARD.encode(h.finalize())) }
 /// Dosyayı indirir; özeti yayımlananla aynı değilse atar. Daha önce inmiş sağlam dosya yeniden indirilmez, eski sürümlerinki silinir.
 pub fn fetch(dir: &Path, f: &Dosya, url: &str, mut percent: impl FnMut(u64)) -> Result<PathBuf, String> {
@@ -76,6 +77,8 @@ pub fn fetch(dir: &Path, f: &Dosya, url: &str, mut percent: impl FnMut(u64)) -> 
     if r.is_err() { let _ = std::fs::remove_file(&part); }
     r.map(|_| target)
 }
+/// Paket yöneticisiyle kurulan Linux paketi kendini yenileyemez; yeni sürüm yalnızca haber verilir.
+fn by_hand() -> bool { cfg!(target_os = "linux") && std::env::var_os("APPIMAGE").is_none() }
 /// Güncelleme, kullanıcıya iş düşmeden kurulabilir mi.
 #[cfg(target_os = "macos")]
 fn in_place() -> bool { yerinde::bundle().is_some() }
@@ -94,8 +97,7 @@ pub struct Guncelle { ort: Arc<Ortam>, repo: Option<String>, ic: Mutex<Ic> }
 impl Guncelle {
     /// Güncelleme kaynağı yalnızca yayımlanan paketlerde bulunur (`guncelleme.txt`: sahip/depo).
     pub fn new(ort: Arc<Ortam>) -> Arc<Guncelle> {
-        let repo = std::fs::read_to_string(ort.kaynak.join("guncelleme.txt")).ok().map(|s| s.trim().to_string()).filter(|s| s.split('/').count() == 2 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c)))
-            .filter(|_| !cfg!(target_os = "linux") || std::env::var_os("APPIMAGE").is_some());
+        let repo = std::fs::read_to_string(ort.kaynak.join("guncelleme.txt")).ok().map(|s| s.trim().to_string()).filter(|s| s.split('/').count() == 2 && s.bytes().all(|c| c.is_ascii_alphanumeric() || b"_.-/".contains(&c)));
         let state = json!({ "phase": if repo.is_some() { "idle" } else { "unsupported" } });
         Arc::new(Guncelle { ort, repo, ic: Mutex::new(Ic { state, ..Default::default() }) })
     }
@@ -125,9 +127,10 @@ impl Guncelle {
         let text = get(&format!("https://github.com/{repo}/releases/latest/download/{}", list_name()))?.into_body().read_to_string().map_err(|e| e.to_string())?;
         let (version, files) = manifest(&text).ok_or("sürüm listesi okunamadı")?;
         if !newer(&version, &self.ort.surum) { self.set(json!({ "phase": "current" })); return Ok(false) }
-        let f = pick(&files, std::env::consts::OS, cfg!(target_arch = "aarch64")).ok_or("bu bilgisayar için kurulum dosyası yok")?;
         let notes: String = get(&format!("https://api.github.com/repos/{repo}/releases/tags/v{version}")).ok().and_then(|r| r.into_body().read_to_string().ok()).and_then(|t| serde_json::from_str::<Value>(&t).ok())
             .and_then(|v| v["body"].as_str().map(plain)).unwrap_or_default();
+        if by_hand() { self.set(json!({ "phase": "available", "version": version, "notes": notes })); return Ok(false) }
+        let f = pick(&files, std::env::consts::OS, cfg!(target_arch = "aarch64")).ok_or("bu bilgisayar için kurulum dosyası yok")?;
         let url = format!("https://github.com/{repo}/releases/download/v{version}/{}", f.url);
         let me = self.clone();
         std::thread::spawn(move || {
@@ -143,42 +146,54 @@ impl Guncelle {
         Ok(true)
     }
     pub fn started(&self) -> bool { self.ic.lock().unwrap().started }
+    /// İndirme sayfasını tarayıcıda açar.
+    pub fn page(&self) -> bool { self.repo.as_ref().is_some_and(|r| self.ort.pencere.open_url(&format!("https://github.com/{r}/releases/latest"))) }
+    /// İnen dosya kurulmaya hazır mı. Belgeler kapatılmadan önce sorulur.
+    pub fn prepared(&self) -> Sonuc<bool> {
+        let mut i = self.ic.lock().unwrap();
+        if i.file.is_none() || i.state["phase"] != "ready" { return Ok(false) }
+        if i.intact().is_some() { return Ok(true) }
+        drop(i);
+        const M: &str = "İnen kurulum dosyası değişmiş ya da silinmiş. Güncellemeyi yeniden denetle.";
+        self.set(json!({ "phase": "error", "message": M }));
+        hata(M)
+    }
     /// Kurulumu başlatır; çağıran uygulamayı kapatmalıdır. Kurulum menüsü görünmez. Mac'te uygulama yerinde yenilenemezse kurulum penceresi açılır.
     /// `quiet`: uygulama zaten kapanıyor; pencere göstermeden kurulur ve yeniden açılmaz.
     pub fn install(&self, quiet: bool) -> Sonuc<bool> {
-        let mut i = self.ic.lock().unwrap();
-        if i.file.is_none() || i.state["phase"] != "ready" { return Ok(false) }
-        let Some(p) = i.intact() else {
-            drop(i);
-            const M: &str = "İnen kurulum dosyası değişmiş ya da silinmiş. Güncellemeyi yeniden denetle.";
-            self.set(json!({ "phase": "error", "message": M }));
-            return if quiet { Ok(false) } else { hata(M) }
-        };
-        i.started = true;
-        let mut s = i.state.clone();
-        drop(i);
-        if !quiet { s["phase"] = json!("installing"); self.set(s.clone()) }
-        #[cfg(target_os = "macos")]
-        {
-            let r = yerinde::bundle().ok_or_else(|| "uygulama yerinde yenilenemez".to_string()).and_then(|app| yerinde::swap(&p, &app, s["version"].as_str().unwrap_or_default()).map(|old| (app, old)));
-            match r { Ok((app, old)) => { after_exit(&old, &app, !quiet)?; return Ok(true) } Err(e) => eprintln!("Güncelleme: {e}") }
-            if quiet { return Ok(false) }
-            if self.ort.pencere.open_path(&p) { return Ok(true) }
-            self.set(json!({ "phase": "error", "message": "Kurulum dosyası açılamadı. Yeniden denetleyince baştan indirilir." }));
-            return hata("Kurulum dosyası açılamadı. Güncellemeyi yeniden denetle.")
+        match self.prepared() { Ok(true) => {} Err(_) if quiet => return Ok(false), r => return r }
+        let (p, mut s) = { let mut i = self.ic.lock().unwrap(); let Some(f) = &i.file else { return Ok(false) }; let r = (f.0.clone(), i.state.clone()); i.started = true; r };
+        let version = s["version"].as_str().unwrap_or_default().to_string();
+        if !quiet { s["phase"] = json!("installing"); self.set(s) }
+        let r = self.begin(&p, &version, quiet);
+        if let Err(e) = &r {
+            eprintln!("Güncelleme: {e}");
+            self.ic.lock().unwrap().started = false;
+            self.set(json!({ "phase": "error", "message": "Güncelleme başlatılamadı. Yeniden denetle; yine olmazsa yeni sürümü indirme sayfasından kur." }));
         }
-        #[cfg(windows)]
-        { std::process::Command::new(&p).args(if quiet { &["--updated", "/S"][..] } else { &["--updated", "--force-run"] }).spawn()?; Ok(true) }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        {
-        let app = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("Güncellenecek dosya bulunamadı.")?);
+        Ok(r.is_ok())
+    }
+    #[cfg(target_os = "macos")]
+    fn begin(&self, p: &Path, version: &str, quiet: bool) -> Result<(), String> {
+        let r = yerinde::bundle().ok_or_else(|| "uygulama yerinde yenilenemez".to_string()).and_then(|app| yerinde::swap(p, &app, version).map(|old| (app, old)));
+        match r { Ok((app, old)) => return after_exit(&old, &app, !quiet).map_err(|e| e.to_string()), Err(e) => eprintln!("Güncelleme: {e}") }
+        if !quiet && self.ort.pencere.open_path(p) { Ok(()) } else { Err("kurulum dosyası açılamadı".into()) }
+    }
+    #[cfg(windows)]
+    fn begin(&self, p: &Path, _: &str, quiet: bool) -> Result<(), String> { std::process::Command::new(p).args(if quiet { &["--updated", "/S"][..] } else { &["--updated", "--force-run"] }).spawn().map(|_| ()).map_err(|e| e.to_string()) }
+    #[cfg(not(any(windows, target_os = "macos")))]
+    fn begin(&self, p: &Path, _: &str, quiet: bool) -> Result<(), String> {
+        use std::os::unix::fs::PermissionsExt;
+        let app = PathBuf::from(std::env::var_os("APPIMAGE").ok_or("güncellenecek dosya bulunamadı")?);
         let tmp = app.with_extension("yeni");
-        std::fs::copy(&p, &tmp)?;
-        { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))?; }
-        std::fs::rename(&tmp, &app)?;
-        after_exit(Path::new(""), &app, !quiet)?;
-        Ok(true)
-        }
+        let r = std::fs::copy(p, &tmp).and_then(|_| std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o755))).and_then(|_| std::fs::rename(&tmp, &app)).and_then(|_| after_exit(Path::new(""), &app, !quiet));
+        if r.is_err() { let _ = std::fs::remove_file(&tmp); }
+        r.map_err(|e| e.to_string())
+    }
+    /// Yarıda kalmış yenilemenin uygulamanın yanında bıraktığı kopyalar.
+    pub fn sweep(&self) {
+        #[cfg(target_os = "macos")]
+        if let Some(app) = yerinde::bundle() { yerinde::sweep(&app) }
     }
 }
 /// `Info.plist` içindeki sürüm.
@@ -188,7 +203,7 @@ pub fn bundle_version(app: &Path) -> Option<String> {
 }
 /// Uygulama kapanınca eski kopyayı siler ve istenirse yenisini açar. Açık uygulama kendi yerine ikinci kopya başlatamaz.
 #[cfg(unix)]
-fn after_exit(old: &Path, app: &Path, open: bool) -> std::io::Result<()> {
+pub fn after_exit(old: &Path, app: &Path, open: bool) -> std::io::Result<()> {
     let run = if !open { ":" } else if cfg!(target_os = "macos") { "open -n \"$3\"" } else { "exec \"$3\"" };
     let s = format!("i=0; while kill -0 \"$1\" 2>/dev/null && [ $i -lt 150 ]; do sleep 0.2; i=$((i+1)); done; [ -z \"$2\" ] || rm -rf \"$2\"; {run}");
     std::process::Command::new("sh").args(["-c", &s, "sh", &std::process::id().to_string()]).arg(old).arg(app).spawn().map(|_| ())
@@ -219,11 +234,25 @@ mod yerinde {
             r
         }).and_then(|_| run(Command::new("codesign").args(["--verify", "--deep", "--strict"]).arg(&new)))
             .and_then(|_| if bundle_version(&new).as_deref() == Some(version) { Ok(()) } else { Err("kurulum dosyasındaki sürüm beklenen değil".into()) })
-            .and_then(|_| std::fs::rename(app, &old).map_err(io))
-            .and_then(|_| std::fs::rename(&new, app).map_err(|e| { let _ = std::fs::rename(&old, app); e.to_string() }));
+            .and_then(|_| put(&new, app, &old));
         let _ = std::fs::remove_dir(&disk);
         if r.is_err() { let _ = std::fs::remove_dir_all(&new); }
-        r.map(|_| old)
+        r
+    }
+    /// İki klasör tek adımda yer değiştirir: o anda elektrik kesilse bile yerinde çalışan bir uygulama kalır. Disk desteklemiyorsa sırayla taşınır. Eskisinin yeni yerini verir.
+    fn put(new: &Path, app: &Path, old: &Path) -> Result<PathBuf, String> {
+        use std::os::unix::ffi::OsStrExt;
+        let c = |p: &Path| std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|e| e.to_string());
+        if unsafe { libc::renamex_np(c(new)?.as_ptr(), c(app)?.as_ptr(), libc::RENAME_SWAP) } == 0 { return Ok(new.into()) }
+        std::fs::rename(app, old).map_err(|e| e.to_string())?;
+        std::fs::rename(new, app).map_err(|e| { let _ = std::fs::rename(old, app); e.to_string() })?;
+        Ok(old.into())
+    }
+    pub fn sweep(app: &Path) {
+        for e in app.parent().and_then(|d| std::fs::read_dir(d).ok()).into_iter().flatten().flatten() {
+            let n = e.file_name().to_string_lossy().into_owned();
+            if (n.starts_with(".medpdf-eski-") || n.starts_with(".medpdf-yeni-")) && n.ends_with(".app") { let _ = std::fs::remove_dir_all(e.path()); }
+        }
     }
     #[cfg(test)]
     mod tests {

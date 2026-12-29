@@ -54,6 +54,14 @@ pub fn safe_name(name: &str) -> String {
     let port = head.len() == 4 && (head.starts_with("com") || head.starts_with("lpt")) && head.ends_with(|c: char| c.is_ascii_digit());
     if port || ["con", "prn", "aux", "nul"].contains(&&head[..]) { format!("_{clean}") } else { clean }
 }
+/// Dosyaya "internetten geldi" işareti koyar; Office onu Korumalı Görünüm'de açar. İşaret tutmayan disklerde (FAT) sessizce geçilir.
+pub fn mark_foreign(p: &Path) { if cfg!(windows) { let mut s = p.as_os_str().to_owned(); s.push(":Zone.Identifier"); let _ = fs::write(s, "[ZoneTransfer]\r\nZoneId=3\r\n"); } }
+/// İnternetten ya da e-postadan geldiği işaretlenmiş mi?
+pub fn is_foreign(p: &Path) -> bool {
+    let mut s = p.as_os_str().to_owned();
+    s.push(":Zone.Identifier");
+    cfg!(windows) && fs::read(s).is_ok_and(|b| String::from_utf8_lossy(&b).lines().any(|l| l.trim().strip_prefix("ZoneId=").and_then(|n| n.trim().parse::<u8>().ok()).is_some_and(|n| n >= 3)))
+}
 /// Uygulamadan doğrudan açılabilen türler. Listede olmayan her şey yalnızca kaydedilebilir.
 pub fn can_open(name: &str) -> bool {
     ["txt", "csv", "png", "jpg", "jpeg", "gif", "bmp", "tif", "tiff", "webp", "docx", "xlsx", "pptx", "odt", "ods", "odp", "mp3", "wav", "mp4", "mov", "json"].contains(&&ext(&safe_name(name))[..])
@@ -84,6 +92,16 @@ mod tests {
         let long = safe_name(&format!("{}.docx", "ş".repeat(300)));
         assert!(long.chars().count() == 150 && long.ends_with(".docx"));
         assert!(can_open("a.docx") && !can_open("a.docx.exe") && !can_open("a.exe ") && !can_open("a.lnk"));
+    }
+    #[test]
+    #[cfg(windows)]
+    fn foreign_mark_is_written_and_read() {
+        let p = std::env::temp_dir().join(format!("medpdf-test-{}.txt", uuid()));
+        fs::write(&p, "a").unwrap();
+        assert!(!is_foreign(&p));
+        mark_foreign(&p);
+        assert!(is_foreign(&p) && fs::read(&p).unwrap() == b"a");
+        fs::remove_file(&p).unwrap();
     }
     #[test]
     fn writing_replaces_whole_file() {

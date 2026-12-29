@@ -55,6 +55,8 @@ impl Cms {
         let ok = if self.alg == PSS { key.verify_pss(self.hash, attrs, &self.signature) } else { key.verify(self.hash, &[attrs], &self.signature) };
         if ok { Saglam::Ok } else { Saglam::Signature }
     }
+    /// SHA-1 ile atılmış; aynı özeti veren ikinci bir belge üretilebilir.
+    pub fn weak(&self) -> bool { self.hash == Ozet::Sha1 }
     pub fn token(&self) -> Option<&[u8]> { find(&self.unsigned, TIMESTAMP).filter(|t| !t.is_empty()) }
     pub fn signing_time(&self) -> Option<i64> { time(&first(find(&self.signed, SIGNING_TIME)?)?) }
     pub fn signed_attribute(&self, id: &str) -> Option<&[u8]> { find(&self.signed, id) }

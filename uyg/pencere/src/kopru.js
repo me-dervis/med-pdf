@@ -64,7 +64,7 @@
     edit: c('doc:edit'), insert: c('doc:insert'), addAttachment: c('attachment:add'), openAttachment: c('attachment:open'), saveAttachment: c('attachment:save'),
     findCards: c('sign:cards'), pickCertificate: c('sign:pickFile'), certificateInfo: c('sign:fileInfo'), sign: c('doc:sign'), saveSigned: c('doc:saveSigned'), signatures: c('doc:signatures'),
     tool: c('tool:run'), cancelTool: c('tool:cancel'), pickFiles: c('tool:files'), onProgress: (fn) => on('tool:progress', fn), links: c('doc:links'), media: c('doc:media'), drawing: c('doc:drawing'), editPage: c('doc:editPage'), lineAt: c('doc:lineAt'), reading: c('doc:reading'),
-    openLink: c('link:open'), trusted: c('trust:list'), addTrusted: c('trust:add'), removeTrusted: c('trust:remove'), checkUpdate: c('update:check'), installUpdate: c('update:install'),
+    openLink: c('link:open'), trusted: c('trust:list'), addTrusted: c('trust:add'), removeTrusted: c('trust:remove'), checkUpdate: c('update:check'), installUpdate: c('update:install'), updatePage: c('update:page'),
     onUpdate: (fn) => on('update:state', fn), onCommand: (fn) => on('command', fn), onOpenPaths: (fn) => on('open-paths', fn)
   }) })
 

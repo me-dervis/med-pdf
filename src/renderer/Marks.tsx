@@ -189,6 +189,8 @@ const NONE: PageMarks = { notes: [], fields: [] }
 const inside = (r: Rect, x: number, y: number): boolean => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h
 
 export function MarkLayer({ doc, index, k, width, height, painted, marking, opened, onEdit, picked, onPicked, onFile }: LayerProps) {
+  /** Belgeye yazılmakta olan çizgi sayısı. */
+  const drawing = useRef(0)
   const [{ marks, revision }, setMarks] = useState({ marks: NONE, revision: -1 })
   const [selected, setSelected] = useState<number | null>(null)
   const layer = useRef<HTMLDivElement>(null)
@@ -239,13 +241,13 @@ export function MarkLayer({ doc, index, k, width, height, painted, marking, open
         onFile={note.kind === 'file' && revision === doc.revision ? () => onFile(`p:${index}:${note.index}`) : undefined}
         onSave={async (text) => { if (await send({ type: 'noteText', page: index, index: note.index, text })) setSelected(null) }} />}
       {marking && tool === 'ink' && <InkSurface k={k} color={marking.colors.ink} pen={marking.pen} painted={painted}
-        onDone={(strokes) => onEdit({ type: 'notes', notes: [{ page: index, kind: 'ink', color: marking.colors.ink, width: marking.pen, strokes }] }, doc.revision)} />}
+        onDone={(strokes) => { drawing.current++; return onEdit({ type: 'notes', notes: [{ page: index, kind: 'ink', color: marking.colors.ink, width: marking.pen, strokes }] }, doc.revision).finally(() => { drawing.current-- }) }} />}
       {marking && isDrag(tool) && <ShapeSurface {...{ k, painted }} shape={tool} color={marking.colors[tool]} pen={marking.pen} onDone={add} />}
       {marking && isClick(tool) && <PolySurface key={tool} {...{ k, painted }} shape={tool} color={marking.colors[tool]} pen={marking.pen} onDone={add} />}
       {tool === 'eraser' && <EraserSurface {...{ k, painted }} onErase={async (paths) => {
-        // Notlar güncelse, çizime hiç değmeyen hareket boşuna gönderilmez.
+        // Henüz işlenen çizgi listede görünmez; o sırada silgi atlanmaz. Notlar güncelse, çizime hiç değmeyen hareket boşuna gönderilmez.
         const near = (r: Rect): boolean => paths.some((p) => { const a = around(p, RUBBER); return a.x < r.x + r.w && r.x < a.x + a.w && a.y < r.y + r.h && r.y < a.y + a.h })
-        if (revision === doc.revision && !marks.notes.some((n) => n.kind === 'ink' && near(n.rect))) return false
+        if (!drawing.current && revision === doc.revision && !marks.notes.some((n) => n.kind === 'ink' && near(n.rect))) return false
         return onEdit({ type: 'erase', page: index, paths, radius: RUBBER }, doc.revision)
       }} />}
       {marking && isPoint(tool) && <PointSurface key={tool} {...{ tool, marking, k, width, height }} layer={layer} onAdd={add}

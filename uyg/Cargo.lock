@@ -2500,6 +2500,7 @@ name = "med-pdf"
 version = "0.21.7"
 dependencies = [
  "arboard",
+ "block2",
  "gtk",
  "medpdf-cekirdek",
  "objc2",

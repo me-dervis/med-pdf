@@ -239,6 +239,7 @@ export function SignaturesDialog({ list, onCheck, onClose }: { list: SignatureRe
           <div>
             <strong>{r.name || 'Bilinmeyen imzacı'}</strong>
             <p>{r.state === 'ok' ? 'İmzalanan bölüm değişmemiş.' : r.detail}</p>
+            {r.state === 'ok' && r.weak && <p>İmza eski bir yöntemle (SHA-1) atılmış; bugün taklit edilebildiği için kesin kanıt sayılmaz.</p>}
             {r.state === 'ok' && LATER[r.later] && <p>{LATER[r.later]}</p>}
             {r.time !== null && <p>{new Date(r.time).toLocaleString('tr', { dateStyle: 'long', timeStyle: 'short' })}, {r.timeSource === 'timestamp' ? 'zaman damgalı' : r.timeSource === 'unknown-tsa' ? 'zaman damgası var ama veren kurum tanınmıyor' : 'imzacının bilgisayar saati'}</p>}
             {r.state === 'ok' && !r.certInDate && <p>Sertifika imza tarihinde geçerli değildi.</p>}

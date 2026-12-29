@@ -97,6 +97,42 @@ test('imzadan sonra düzenleme görünür olur', async () => {
   d.close()
 })
 
+/** Dosyanın sonuna, imzalı bölüme dokunmadan yeni nesneler ekler. */
+const append = (pdf: Uint8Array, objects: [number, string][]): Uint8Array => {
+  const text = Buffer.from(pdf).toString('latin1'), root = /\/Root (\d+ 0 R)/.exec(text.slice(text.lastIndexOf('trailer')))![1]
+  let out = text + '\n', table = 'xref\n'
+  for (const [n, body] of objects) { table += `${n} 1\n${String(out.length).padStart(10, '0')} 00000 n\r\n`; out += `${n} 0 obj\n${body}\nendobj\n` }
+  const at = out.length
+  return Buffer.from(`${out}${table}trailer\n<</Size ${Math.max(...objects.map((o) => o[0])) + 1}/Root ${root}/Prev ${/startxref\s+(\d+)\s+%%EOF\s*$/.exec(text)![1]}>>\nstartxref\n${at}\n%%EOF\n`, 'latin1')
+}
+test.runIf(process.env.MEDPDF_SINAMA)('imza süsü verilmiş görüntü, imzalı belgeyi değiştirilmiş gösterir', async () => {
+  const signed = await sign(await makePdf()), text = Buffer.from(signed).toString('latin1')
+  const objects = [...text.matchAll(/(?:^|\n)(\d+) 0 obj\s([\s\S]*?)\sendobj/g)].map((x) => [Number(x[1]), x[2]] as [number, string])
+  const [page, body] = objects.findLast((o) => /\/Type\s*\/Page\b(?!s)/.test(o[1]) && o[1].includes('/Annots'))!
+  const [form, fields] = objects.findLast((o) => o[1].includes('/Fields'))!, value = objects.findLast((o) => o[1].includes('/ByteRange'))![0]
+  const n = Math.max(...objects.map((o) => o[0])) + 1
+  const add = (s: string, k: string): string => { const r = s.replace(new RegExp(`/${k}\\s*\\[([^\\]]*)\\]`), `/${k}[$1 ${n} 0 R]`); expect(r).not.toBe(s); return r }
+  const look: [number, string] = [n + 2, '<</Type/XObject/Subtype/Form/BBox[0 0 400 200]/Length 26>>\nstream\n1 1 1 rg 0 0 400 200 re f \nendstream']
+  const box = (sub: string, v: string, rect = '0 450 400 650'): [number, string] => [n, `<</Type/Annot/Subtype/${sub}/FT/Sig/T(x)/V ${v}/F 4/Rect[${rect}]/AP<</N ${n + 2} 0 R>>>>`]
+  const empty: [number, string] = [n + 1, '<</Type/Sig/ByteRange[0 0 0 0]>>'], forged: [number, string] = [n + 1, `<</Type/Sig/SubFilter/ETSI.CAdES.detached/ByteRange[0 ${text.length} ${text.length + 9} 0]/Contents<30>>>`]
+  const shown: [number, string] = [page, add(body, 'Annots')], listed: [number, string] = [form, add(fields, 'Fields')]
+  for (const extra of [[box('Stamp', `${n + 1} 0 R`), empty], [box('Widget', `${n + 1} 0 R`), empty], [box('Widget', `${n + 1} 0 R`, '0 0 0 0'), [n + 1, '<</Type/Sig/SubFilter/ETSI.RFC3161/ByteRange[0 0 0 0]>>']],
+    // Belgedeki gerçek imzayı gösteren ikinci kutu; formda sayılsa da yeni bir imza değildir.
+    [listed, box('Widget', `${value} 0 R`)], [listed, box('Widget', `${n + 1} 0 R`), empty], [box('Widget', `${n + 1} 0 R`), forged]] as [number, string][][]) {
+    const r = await reports(append(signed, [shown, look, ...extra]))
+    expect(r[0]).toMatchObject({ state: 'ok', later: 'other' })
+  }
+  // Listelenen sahte imza kendi satırında bozuk görünür.
+  expect((await reports(append(signed, [shown, look, listed, box('Widget', `${n + 1} 0 R`), forged]))).map((r) => r.state)).toContain('broken')
+})
+test.runIf(process.env.MEDPDF_SINAMA)('imzalanmamış imza kutusu imza sayılmaz', async () => {
+  const src = await makePdf(), text = Buffer.from(src).toString('latin1')
+  const root = /\/Root (\d+) 0 R/.exec(text)![1], body = new RegExp(`(?:^|\\n)${root} 0 obj\\s([\\s\\S]*?)\\sendobj`).exec(text)![1], n = [...text.matchAll(/\n(\d+) 0 obj/g)].reduce((a, x) => Math.max(a, Number(x[1])), 0) + 1
+  const boxed = append(src, [[Number(root), body.replace(/>>\s*$/, `/AcroForm<</Fields[${n} 0 R]>>>>`)], [n, '<</Type/Annot/Subtype/Widget/FT/Sig/T(imza)/F 4/Rect[50 50 200 100]>>']])
+  expect(await reports(boxed)).toEqual([])
+  expect(await reports(await sign(boxed))).toMatchObject([{ state: 'ok', later: 'none', weak: false }])
+})
+
 test.each([0, 90, 180, 270])('imza %i derece döndürülmüş sayfada doğru yerde ve düz', async (rotate) => {
   const area = (pdf: Uint8Array): number[] => {
     const d = PdfDocument.open(m, pdf)

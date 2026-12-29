@@ -1,7 +1,7 @@
 //! Uygulamanın mantığı: açık belgeler ve arayüzden gelen istekler. Pencerenin hangi kitle ile çizildiğini bilmez.
 use crate::araclar::{self, baglam::Baglam};
 use crate::belge::{Ac, Belge, Bilet, wants_password};
-use crate::dosya::{base, can_open, is_pdf, looks_like_pdf, mark, resolve, safe_name, uuid, write_atomic};
+use crate::dosya::{base, can_open, is_pdf, looks_like_pdf, mark, mark_foreign, resolve, safe_name, uuid, write_atomic};
 use crate::guncelle::Guncelle;
 use crate::ileti::{Bayt, Deger, Hata, Sonuc, hata, yaz};
 use crate::kurtarma::Kurtarma;
@@ -48,9 +48,10 @@ impl Uygulama {
     pub fn start(self: &Arc<Self>) {
         let t = self.tercih.clone();
         self.guncel.watch(move || t.on("autoUpdate"));
-        if !self.ort.deneme { let o = self.ort.clone(); std::thread::spawn(move || sweep(&o)); }
+        if !self.ort.deneme { let o = self.ort.clone(); let g = self.guncel.clone(); std::thread::spawn(move || { sweep(&o); leftovers(&o.veri); g.sweep() }); }
     }
-    pub fn idle(&self) -> bool { self.kuyruk.lock().unwrap().is_empty() }
+    /// Açık belge var mı.
+    pub fn busy(&self) -> bool { !self.acik.lock().unwrap().is_empty() }
     pub fn open_from_system(&self, paths: Vec<PathBuf>) {
         if paths.is_empty() { return }
         if self.hazir.load(SeqCst) { self.ort.pencere.send("open-paths", &json!(paths)) } else { self.kuyruk.lock().unwrap().extend(paths) }
@@ -159,7 +160,7 @@ impl Uygulama {
         ok
     }
     /// Uygulama kapanırken: geçici ek kopyaları silinir.
-    pub fn exit(&self) { for d in self.docs() { d.motor.close() } let _ = std::fs::remove_dir_all(self.attachments()); }
+    pub fn exit(&self) { self.tercih.flush(); for d in self.docs() { d.motor.close() } let _ = std::fs::remove_dir_all(self.attachments()); }
     fn attachments(&self) -> PathBuf { self.ort.gecici.join(format!("med-pdf-{}", std::process::id())) }
 
     // --- ekler
@@ -184,6 +185,7 @@ impl Uygulama {
         { use std::os::unix::fs::PermissionsExt; std::fs::set_permissions(&dir, std::fs::Permissions::from_mode(0o700))?; }
         let file = dir.join(&name);
         std::fs::write(&file, &*bytes)?;
+        mark_foreign(&file);
         if !self.ort.pencere.open_path(&file) { return hata("Bu dosyayı açacak bir uygulama bulunamadı. Eki kaydetmeyi dene.") }
         Ok(Value::Null)
     }
@@ -269,6 +271,7 @@ impl Uygulama {
                 let name = safe_name(&self.find_attachment(&d, &key)?);
                 let Some(p) = p.save(&name, None) else { return Ok(false.into()) };
                 write_atomic(&p, &*d.motor.ask("attachment", dizi![key])?.bytes()?)?;
+                mark_foreign(&p);
                 true.into()
             }
             "tool:run" => { let d = match a.v[1].as_str() { Some(id) => Some(self.need(id)?), None => None }; araclar::run(&s(0)?, &Baglam::new(self, d, &a.v[2])?)?.unwrap_or(Value::Null).into() }
@@ -281,7 +284,12 @@ impl Uygulama {
                 let u = s(0)?;
                 let low = u.to_ascii_lowercase();
                 if !["http:", "https:", "mailto:"].iter().any(|k| low.starts_with(k)) { return hata("Bu bağlantı türü güvenlik nedeniyle açılmaz.") }
-                if self.ask(Tur::Soru, "Bu adres tarayıcıda açılsın mı?".into(), u.chars().take(500).collect(), &["Aç", "Vazgeç"], 1) == 0 { p.open_url(&u); }
+                // Yön değiştiren karakterler ve uzun adres, gidilen siteyi gizleyebilir.
+                let clean: String = u.chars().filter(|c| !matches!(c, '\0'..='\x1f' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')).collect();
+                let mut shown: String = clean.chars().take(500).collect();
+                if shown.len() < clean.len() { shown += "…" }
+                if let Some(h) = url::Url::parse(&u).ok().and_then(|a| a.host_str().map(String::from)) { shown = format!("{shown}\n\nSite: {h}") }
+                if self.ask(Tur::Soru, "Bu adres tarayıcıda açılsın mı?".into(), shown, &["Aç", "Vazgeç"], 1) == 0 { p.open_url(&u); }
                 Deger::default()
             }
             // PIN ve parolalar yalnızca imza sürecine iletilir; saklanmaz ve günlüğe yazılmaz.
@@ -305,7 +313,8 @@ impl Uygulama {
             "trust:remove" => { let id = s(0)?; let mut l = self.tercih.trusted(); l.retain(|t| t["id"] != id); self.set_trusted(l).into() }
             "trust:add" => self.add_trusted()?.into(),
             "update:check" => self.guncel.check().into(),
-            "update:install" => { if !self.close_all() || !self.guncel.install(false)? { return Ok(false.into()) } p.quit(); true.into() }
+            "update:page" => self.guncel.page().into(),
+            "update:install" => { if !self.guncel.prepared()? || !self.close_all() || !self.guncel.install(false)? { return Ok(false.into()) } p.quit(); true.into() }
             _ => return hata("Geçersiz işlem.")
         })
     }
@@ -322,6 +331,14 @@ impl Uygulama {
     }
 }
 /// Önceki çalışmalardan kalan geçici kopyalar: kapanmış süreçlerin ekleri ve bir günü geçen e-posta kopyaları.
+/// 0.21.6 ve öncesinin tarayıcı ara belleği ile inmiş kurulum dosyaları. Eski seçimler yeni pencereye geçmeden dokunulmaz.
+fn leftovers(veri: &Path) {
+    if !veri.join(crate::eski::GECTI).exists() { return }
+    for n in ["Cache", "Code Cache", "GPUCache", "DawnCache", "DawnGraphiteCache", "DawnWebGPUCache"] { let _ = std::fs::remove_dir_all(veri.join(n)); }
+    let home = |k: &str| std::env::var_os(k).map(PathBuf::from);
+    let cache = if cfg!(windows) { home("LOCALAPPDATA") } else if cfg!(target_os = "macos") { home("HOME").map(|h| h.join("Library/Caches")) } else { home("XDG_CACHE_HOME").or_else(|| home("HOME").map(|h| h.join(".cache"))) };
+    if let Some(c) = cache { let _ = std::fs::remove_dir_all(c.join("med-pdf-updater")); }
+}
 fn sweep(o: &Ortam) {
     let list = |d: &Path| std::fs::read_dir(d).into_iter().flatten().flatten().map(|e| e.path()).collect::<Vec<_>>();
     let mut s = sysinfo::System::new();
@@ -332,6 +349,9 @@ fn sweep(o: &Ortam) {
     }
     let old = |p: &Path| p.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|e| e.as_secs() > 86_400));
     for p in list(&o.gecici.join("medpdf-eposta")) { if old(&p) { let _ = std::fs::remove_dir_all(p); } }
+    // Yarıda kalan çevirilerin kopyaları; belgenin yazısını taşıyabilirler.
+    const LEFT: [&str; 6] = ["medpdf-ofis-", "medpdf-web-", "medpdf-yazi-", "medpdf-md-", "medpdf-tarama-", "med-pdf-gecis-"];
+    for p in list(&o.gecici) { if LEFT.iter().any(|l| base(&p).starts_with(l)) && old(&p) { let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; } }
     // Linux'ta geçici klasör uygulamanın kendisinindir, sistem boşaltmaz.
     if cfg!(target_os = "linux") {
         for p in list(&o.gecici) { if base(&p) != "medpdf-eposta" && old(&p) { let _ = if p.is_dir() { std::fs::remove_dir_all(p) } else { std::fs::remove_file(p) }; } }
