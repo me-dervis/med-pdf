@@ -113,6 +113,13 @@ test('yinele, belge özellikleri, not yazarı, son dosyalar ve son oturum', asyn
   await launch()
   await expect.poll(() => page.locator('.tab').count()).toBe(1)
   await expect.poll(now).toBe('6')
+  // Yavaş bilgisayarda tarayıcı boyutu geç bildirir; sayfa onu beklemez, bu arada kaldığı yer de silinmez.
+  await page.addInitScript(() => { const R = window.ResizeObserver; window.ResizeObserver = class extends R { override observe(e: Element): void { setTimeout(() => super.observe(e), 4000) } } })
+  await page.reload()
+  await page.locator('.tab').waitFor()
+  await expect.poll(now).toBe('6')
+  await page.waitForTimeout(1800)
+  expect(JSON.parse(await readFile(`${dir}/user/tercihler.json`, 'utf8')).recent[0].page).toBe(5)
   await button('Başlangıç').click()
   await page.locator('.recent button').filter({ hasText: 'rapor.pdf' }).waitFor()
   await page.waitForTimeout(200)

@@ -122,7 +122,9 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
 
   useLayoutEffect(() => {
     const el = box.current!
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    const measure = (): void => setSize({ w: el.clientWidth, h: el.clientHeight })
+    measure() // bildirim yavaş bilgisayarda saniyelerce gecikebilir
+    const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
@@ -185,7 +187,8 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
   const pageAt = (y: number): number => { const row = rows[at(y + size.h / 3)]; return row.includes(asked) ? asked : row[0] }
   const placeAt = (y: number): Place => { const p = pageAt(y); return { page: p, y: (y - spots[p].top) / k } }
   const page = pageAt(top)
-  useEffect(() => onPage(page), [page])
+  // Boyut bilinmeden hesaplanan sayfa yanlıştır; kaldığı yerin üstüne yazılmasın.
+  useEffect(() => onPage(size.w ? page : anchor.current), [page, !size.w])
 
   /** Yer hemen bilinir; kaydırma olayı gelmeden boyut değişirse eski yere dönülmez. */
   const to = (y: number): void => { const el = box.current; if (el) { el.scrollTo({ top: y }); setTop(el.scrollTop) } }
