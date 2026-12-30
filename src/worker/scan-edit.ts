@@ -65,7 +65,7 @@ function metric(d: PdfDocument, family: string, bold: boolean, cache: Map<string
 /** Bu güvenin üstünde okunan renkli satır el yazısı sayılmaz. */
 const SURE = 88
 const HANGS = /[gjpqyçşÇŞğ,;()/@Q|\[\]{}_$]/
-interface Raw { text: string; conf: number; ink: Rect; /** Sözcüğe bitişik üst ve alt simgeler. */ ups?: { text: string; ink: Rect }[]; base: number; line: number; area: number; slant: number; color: Color }
+export interface Raw { text: string; conf: number; ink: Rect; /** Görüntüden silinecek yer: soluk kenar harfleri ölçüye girmez ama silinir. */ cover: Rect; /** Sözcüğe bitişik üst ve alt simgeler. */ ups?: { text: string; ink: Rect }[]; base: number; line: number; area: number; slant: number; color: Color }
 const light = (p: Pic, o: number): number => p.data[o] * 0.3 + p.data[o + 1] * 0.59 + p.data[o + 2] * 0.11
 
 /** Sözcüğün gerçek sınırları, rengi, mürekkep alanı ve eğikliği. */
@@ -79,7 +79,22 @@ function look(p: Pic, b: { x0: number; y0: number; x1: number; y1: number }): { 
   for (let x = x0 - 3; x <= x1 + 3; x++) for (const y of [y0 - 3, y0 - 2, y1 + 2, y1 + 3]) ring(x, y)
   for (let y = y0; y <= y1; y++) for (const x of [x0 - 3, x0 - 2, x1 + 2, x1 + 3]) ring(x, y)
   if (hi - lo < 40) return null
-  const ground = bins.indexOf(Math.max(...bins)) * 8 + 4
+  let ground = bins.indexOf(Math.max(...bins)) * 8 + 4
+  // Dar şeritte çevre şeridin dışına, dar okunmuş kutuda ise harflerin üstüne düşer. Çevre kararsızsa sözcüğe en yakın düz satır zemindir.
+  const near = bins.reduce((n, v, i) => n + (Math.abs(i * 8 + 4 - ground) <= 16 ? v : 0), 0)
+  if (near < 0.7 * bins.reduce((n, v) => n + v, 0)) {
+    const plain = (y: number): number | null => {
+      const row: number[] = []
+      for (let x = x0; x <= x1; x++) row.push(light(p, (y * p.w + x) * 4))
+      const mid = median(row)
+      return Math.min(Math.abs(mid - lo), Math.abs(mid - hi)) < 24 && row.filter((l) => Math.abs(l - mid) < 16).length > row.length * 0.9 ? mid : null
+    }
+    const [mid, reach] = [(y0 + y1) >> 1, y1 - y0]
+    for (let i = 0; i <= reach; i++) {
+      const found = [mid - i, mid + i].filter((y) => y >= 0 && y < p.h).map(plain).find((l) => l !== null)
+      if (found !== undefined && found !== null) { ground = found; break }
+    }
+  }
   const dark = ground > (lo + hi) / 2
   const cut = dark ? (lo + ground) / 2 : (hi + ground) / 2
   const px: { o: number; x: number; y: number; l: number }[] = []
@@ -136,7 +151,8 @@ export async function liftRead(reader: Reader, d: PdfDocument, page: number, cac
       // Okunduğu kesin olmayan parça, çizgi ya da leke görüntü olarak kalır.
       if (!seen || conf < 45 || mean < 50 || (!/[\p{L}\p{N}]/u.test(text) && (conf < 80 || !/^[-–—•·.,:;/&()%+=*"'“”‘’°<>_]+$/.test(text)))) { skipped++; continue }
       const base = w.foot ?? y0 + slope * ((w.box.x0 + w.box.x1) / 2 - x0)
-      host = { text, conf, line, base: base * k, area: seen.area * k * k, slant: seen.slant, color: seen.color, ink: { x: seen.box.x0 * k, y: seen.box.y0 * k, w: (seen.box.x1 - seen.box.x0 + 1) * k, h: (seen.box.y1 - seen.box.y0 + 1) * k } }
+      const [cx, cy] = [Math.min(seen.box.x0, w.box.x0), Math.min(seen.box.y0, w.box.y0)]
+      host = { text, conf, line, cover: { x: cx * k, y: cy * k, w: (Math.max(seen.box.x1, w.box.x1) - cx + 1) * k, h: (Math.max(seen.box.y1, w.box.y1) - cy + 1) * k }, base: base * k, area: seen.area * k * k, slant: seen.slant, color: seen.color, ink: { x: seen.box.x0 * k, y: seen.box.y0 * k, w: (seen.box.x1 - seen.box.x0 + 1) * k, h: (seen.box.y1 - seen.box.y0 + 1) * k } }
       raw.push(host)
     }
     // Aynı yer iki kez okunduysa daha emin olunan kalır.
@@ -154,7 +170,7 @@ export async function liftRead(reader: Reader, d: PdfDocument, page: number, cac
   }
   const at = (b: { x0: number; y0: number; x1: number; y1: number }): Rect => ({ x: b.x0 * k, y: b.y0 * k, w: (b.x1 - b.x0 + 1) * k, h: (b.y1 - b.y0 + 1) * k })
   const streaks = (down: boolean): { at: number; a: number; b: number }[] => bars.filter((b) => b.down === down).map((b) => ({ at: b.at * k, a: b.a * k, b: b.b * k }))
-  const zones = formulas(raw, marks.map(at), streaks(false), streaks(true))
+  const zones = formulas(raw.map((w) => ({ ...w, sure: w.conf > 84 })), marks.map(at), streaks(false), streaks(true))
   const inside = (x: number, y: number): boolean => zones.some((z) => x > z.x - 1 && x < z.x + z.w + 1 && y > z.y - 1 && y < z.y + z.h + 1)
   if (zones.length) raw.splice(0, raw.length, ...raw.filter((w) => !inside(w.ink.x + w.ink.w / 2, w.ink.y + w.ink.h / 2)))
   // Grafik ızgarası gibi yüzlerce çizgide yalnızca uzunlar alınır.
@@ -233,9 +249,22 @@ function misfit(raw: Raw[], plain: Metric, bold: Metric): number {
   }))
 }
 
+/** Yerine sığmayan ya da yerini doldurmayan metin yanlış okunmuştur (8.2 yerine 857); yanlış yazılacağına görüntüde kalır. */
+export function misread(raw: Raw[], m: Metric): Raw[] {
+  const all = parts(raw, m).flatMap((p) => p.list.filter((w) => WORD.test(w.text)).map((w) => ({ w, tall: w.cover.h / (m.top(w.text) * p.size), size: p.size, fit: Math.log(w.ink.w / (m.ink(w.text) * p.size)), number: /^\d[\d.,]+\d$/.test(w.text) })))
+  const usual = median(all.filter((x) => x.w.text.length > 3).map((x) => x.fit))
+  // Rakamların eni birbirine eşittir; bir rakamlık fark bile belli olur.
+  const numbers = all.filter((x) => x.number)
+  const size = median(numbers.map((x) => x.size))
+  // Tek sayının boyu bir noktayla oynar; aynı boydakiler ortak boyla ölçülür.
+  for (const x of numbers) if (Math.abs(Math.log(x.size / size)) < 0.15) x.fit += Math.log(x.size / size)
+  const digits = numbers.length > 7 ? median(numbers.map((x) => x.fit)) : null
+  return all.filter((x) => x.tall < 0.6 || x.w.cover.h < 2 || Math.abs(x.fit - usual) > 0.55 || (x.number && digits !== null && Math.abs(x.fit - digits) > 0.11)).map((x) => x.w)
+}
 function fitWords(raw: Raw[], plain: Metric, bold: Metric, family: string): { words: LiftWord[]; left: number } {
   // İki satır birbirine karışmışsa sözcük boyundan belli olur; görüntü olarak kalır.
   const mixed = new Set(parts(raw, plain).flatMap((p) => p.list.filter((w) => w.ink.h > p.size * 1.45)))
+  for (const w of misread(raw, plain)) mixed.add(w)
   const every = parts(raw.filter((w) => !mixed.has(w)), plain)
   if (!every.length) return { words: [], left: mixed.size }
   const body = median(every.flatMap((p) => p.list.map(() => p.size)))
@@ -309,7 +338,7 @@ function fitWords(raw: Raw[], plain: Metric, bold: Metric, family: string): { wo
       const [room, long] = [next ? next.ink.x - w.ink.x - w.ink.w : 0, face(i).width(w.text) * size]
       const limit = next && room > 0.15 * size ? next.ink.x - Math.min(room, 0.24 * size) - x : Infinity
       const own = long * stretch > limit ? Math.max(0.62, stretch * 0.85, Math.floor((limit / long) * 100) / 100) : stretch
-      words.push({ text: w.text, x, base: l.own, ink: w.ink, size, stretch: own, bold: heavy[i], italic, color, family })
+      words.push({ text: w.text, x, base: l.own, ink: w.cover, size, stretch: own, bold: heavy[i], italic, color, family })
       for (const u of w.ups ?? []) {
         const small = Math.min(size, Math.max(2, Math.round((u.ink.h / face(i).top(u.text)) * 0.97 * 2) / 2))
         const fit = Math.round(Math.min(1.4, Math.max(0.65, u.ink.w / (face(i).ink(u.text) * small))) * 50) / 50

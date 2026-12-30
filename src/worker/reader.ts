@@ -55,6 +55,17 @@ function under(p: Paper, b: Box, foot: number, cap: number): boolean {
   const ink = inked(p, { ...b, y0: Math.round(foot + cap * 0.1) })
   return !!ink && (ink.x0 - b.x0 < wide(b) * 0.1 || b.x1 - ink.x1 < wide(b) * 0.1)
 }
+/** Harfin üstünde, düşük çözünürlükte sönük kaldığı için mürekkep sayılmamış bir nokta var mı? */
+function dotted(p: Paper, b: Box, cap: number): boolean {
+  let rows = 0
+  // İlk sıralar harfin kendi bulanık kenarıdır.
+  for (let y = Math.max(0, Math.round(b.y0 - cap * 0.5)); y < b.y0 - Math.max(2, cap * 0.1); y++) {
+    let dark = 255
+    for (let x = b.x0; x <= b.x1; x++) dark = Math.min(dark, p.gray[y * p.w + x])
+    if (dark < 215) rows++
+  }
+  return rows >= Math.max(2, cap * 0.08)
+}
 /** Yatık çizgilerden oluşan işarette kaç çizgi var: eşittirde iki, tirede bir. Harfse sıfır. Bulanık taramada çizgiler birbirine değebilir. */
 function stripes(p: Paper, list: Box[], cap: number): number {
   if (list.length > 2) return 0
@@ -181,6 +192,8 @@ function align(symbols: Sign[], list: Box[], foot: number, cap: number, low: num
 export class Reader {
   private constructor(private api: Api, private core: Core, private langs: string) {}
   private second: Reader | undefined
+  /** Tesseract nadiren tek bir parçayı okurken çöker. `asked`: son sorulan yer, `skip`: bu sayfada çökerten yerler. */
+  private care = { asked: '', skip: new Set<string>() }
   private seen: Paper | undefined
   /** Okunan sayfa ve harfleri; üzerinde durulan satırın ölçüleri. */
   private page: { p: Paper; marks: Box[] } | undefined
@@ -188,6 +201,7 @@ export class Reader {
   /** Yalnızca Türkçe okuyan ikinci okuyucu; aynı bellekte durur, gerekince açılır. */
   private turkish(p: Paper): Reader {
     this.second ??= Reader.open(this.core, 'tur')
+    this.second.care = this.care
     if (this.second.seen !== p) { this.second.load(p.gray, p.w, p.h); this.second.seen = p }
     return this.second
   }
@@ -220,10 +234,24 @@ export class Reader {
 
   /** `bare`: notlar ve form kutuları okunmaz. Eğri sayfa belgenin bu kopyasında düzeltilir. */
   async read(d: PdfDocument, page: number, o: { deskew: boolean; bare: boolean }): Promise<Read> {
+    this.care.skip.clear()
+    const turn = { angle: 0, done: !o.deskew }
+    for (let left = 4; ; left--) {
+      this.care.asked = ''
+      try { return await this.attempt(d, page, o.bare, turn) } catch (e) {
+        if ((e as Error).name !== 'RuntimeError' || !this.care.asked || !left) throw e
+        // Çöken motora güvenilmez: yenisi açılır ve sayfa, o parça atlanarak baştan okunur.
+        this.care.skip.add(this.care.asked)
+        const { api, core } = await Reader.start(this.langs)
+        Object.assign(this, { api, core, second: undefined })
+      }
+    }
+  }
+  private async attempt(d: PdfDocument, page: number, bare: boolean, turn: { angle: number; done: boolean }): Promise<Read> {
     const long = d.withPage(page, (p) => Math.max(d.m.FPDF_GetPageWidthF(p), d.m.FPDF_GetPageHeightF(p)))
     const dpi = Math.min(300, (5000 / long) * 72)
     const show = (): { pic: Pic; p: Paper; bars: Streak[]; marks: Box[] } => {
-      const b = d.render(page, dpi / 72, true, false, o.bare)
+      const b = d.render(page, dpi / 72, true, false, bare)
       const pic = { data: b.data, w: b.width, h: b.height }
       const p = paper(pic)
       const bars = unline(p, pic, dpi)
@@ -233,25 +261,27 @@ export class Reader {
     // Boş sayfada okunacak bir şey yoktur.
     let ink = 0
     for (let i = 0; i < p.gray.length && ink < 60; i++) if (p.gray[i] < INK) ink++
-    if (ink < 60) return { angle: 0, dpi, pic, lines: [], bars, marks }
+    if (ink < 60) return { angle: turn.angle, dpi, pic, lines: [], bars, marks }
     this.load(p.gray, p.w, p.h)
     this.api.SetPageSegMode(PAGE)
-    let angle = 0
-    if (o.deskew) {
+    if (!turn.done) {
       this.api.FindLines()
-      angle = (Math.atan(this.api.GetGradient()) * 180) / Math.PI
+      let angle = (Math.atan(this.api.GetGradient()) * 180) / Math.PI
       if (!Number.isFinite(angle) || Math.abs(angle) < 0.25 || Math.abs(angle) > 15) angle = 0
       if (angle) { await d.edit({ type: 'straighten', page, angle }); ({ pic, p, bars, marks } = show()); this.load(p.gray, p.w, p.h) }
+      Object.assign(turn, { angle, done: true })
     }
     const found = this.json()
     this.page = { p, marks }
     const lines = [...found.map((l) => this.refine(l, marks, p)), ...this.missed(found.flatMap((l) => l.words.map((w) => w.bbox)), marks)].filter((l) => l.words.length)
     this.digits(p, lines)
-    return { angle, dpi, pic, lines, bars, marks }
+    return { angle: turn.angle, dpi, pic, lines, bars, marks }
   }
 
   /** Verilen yeri tek başına okur. `left` ve `right`, komşu harfler görünmesin diye bırakılan paydır. */
   private look(b: Box, mode: number, left = 6, right = 6): { baseline: Box; words: Found[] }[] {
+    this.care.asked = [this.langs, mode, left, right, b.x0, b.y0, b.x1, b.y1].join()
+    if (this.care.skip.has(this.care.asked)) return []
     this.api.SetPageSegMode(mode)
     this.api.SetRectangle(Math.max(0, b.x0 - left), Math.max(0, b.y0 - 6), wide(b) + left + right, high(b) + 12)
     const out = this.json()
@@ -316,8 +346,8 @@ export class Reader {
         if (hook && /[cCsS]/.test(t) && wide(b) < (/[cs]/.test(t) ? low || cap * 0.7 : cap) * 1.1 && !under(p, b, foot, cap)) t = { c: 'ç', C: 'Ç', s: 'ş', S: 'Ş' }[t] ?? t
         else if (/[ouOU]/.test(t) && (over.length === 2 || (over.length === 1 && wide(over[0]) > 2.2 * high(over[0]) && wide(over[0]) > 0.45 * wide(b)))) t = { o: 'ö', O: 'Ö', u: 'ü', U: 'Ü' }[t] ?? t
         else if (/[gG]/.test(t) && over.length === 1 && wide(over[0]) > 0.3 * wide(b)) t = t === 'g' ? 'ğ' : 'Ğ'
-        else if (t === 'i' && alone && low && tall > low * 0.8 && tall < low * 1.12 && low < cap * 0.85 && !reach.some((q) => q !== b && high(q) < 0.35 * cap && q.y1 < b.y0 + 2 && b.y0 - q.y1 < 0.5 * cap && q.x1 > Math.min(b.x0, s.bbox.x0) - 3 && q.x0 < Math.max(b.x1, s.bbox.x1) + 3)) t = 'ı'
-        else if (t === 'ı' && alone && over.length === 1 && wide(over[0]) < 1.6 * high(over[0])) t = 'i'
+        else if (t === 'i' && alone && !dotted(p, b, cap) && low && tall > low * 0.8 && tall < low * 1.12 && low < cap * 0.85 && !reach.some((q) => q !== b && high(q) < 0.35 * cap && q.y1 < b.y0 + 2 && b.y0 - q.y1 < 0.5 * cap && q.x1 > Math.min(b.x0, s.bbox.x0) - 3 && q.x0 < Math.max(b.x1, s.bbox.x1) + 3)) t = 'ı'
+        else if (t === 'ı' && alone && (over.length === 1 ? wide(over[0]) < 1.6 * high(over[0]) : !over.length && foot - b.y0 < cap * 0.85 && dotted(p, b, cap))) t = 'i'
         else if (t === 'I' && over.length === 1 && tall > cap * 0.8 && wide(over[0]) < 1.6 * high(over[0])) t = 'İ'
       }
       // Bitişik okunan “I.” büyük L sanılır; noktası ayrı bir lekedir.
@@ -448,7 +478,8 @@ export class Reader {
         if (from > x0 && x <= x1 && x - from > cap * 0.4 && x - from < cap * 1.2 && !inked(p, { x0: from + 3, x1: x - 4, y0: Math.round(base - cap * 0.9), y1: Math.round(base - cap * 0.08) })) bar = bar ? join2([bar, { x0: from, x1: x - 1, y0: y, y1: y }]) : { x0: from, x1: x - 1, y0: y, y1: y }
         from = x + 1
       }
-      if (bar && high(bar) < cap * 0.2) { b.glue = true; b.box = { ...b.box, x0: Math.max(b.box.x0, bar.x1 + 1) }; out.splice(i, 0, { text: '_', conf: 95, box: grow(bar), glue: true }) }
+      // Sonraki parçayı boydan boya geçen çizgi alt tire değil, onun kendi çizgisidir.
+      if (bar && high(bar) < cap * 0.2 && bar.x1 < b.box.x1) { b.glue = true; b.box = { ...b.box, x0: Math.max(b.box.x0, bar.x1 + 1) }; out.splice(i, 0, { text: '_', conf: 95, box: grow(bar), glue: true }) }
     }
     const sums = out.some((w) => /\d/.test(w.text) || w.up)
     for (const w of out) {
@@ -522,7 +553,7 @@ export class Reader {
     const H = 34
     type Look = { w: Word; n: number; pic: Uint8Array; seen: Uint8Array }
     const kinds: Look[][] = []
-    for (const w of lines.flatMap((l) => l.words.filter((x) => x.up || x.low))) {
+    for (const w of lines.flatMap((l) => l.words.filter((x) => (x.up || x.low) && x.box.x1 > x.box.x0 && x.box.y1 > x.box.y0))) {
       const k = H / high(w.box)
       const n = Math.ceil(wide(w.box) * k)
       const pic = new Uint8Array(n * H)
@@ -537,6 +568,7 @@ export class Reader {
       const kind = kinds.find(([q]) => Math.abs(q.n - n) < H * 0.15 && q.seen.reduce((t, v, i) => t + Math.abs(v - seen[i]), 0) / 140 < 26)
       if (kind) kind.push({ w, n, pic, seen }); else kinds.push([{ w, n, pic, seen }])
     }
+    this.care.asked = ''
     this.api.SetPageSegMode(ROW)
     for (const kind of kinds.slice(0, 80)) {
       const row = Array.from({ length: Math.max(3, Math.min(6, kind.length)) }, (_, i) => kind[i % kind.length])

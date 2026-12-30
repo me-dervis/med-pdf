@@ -27,7 +27,9 @@ interface Job { op: string; args: unknown[]; ms: number; timer?: NodeJS.Timeout;
 function timeFor(op: string, args: unknown[]): number {
   if (op !== 'apply') return TIMEOUT_MS
   const e = args[0] as Edit
-  if (['shrink', 'redact', 'many', 'overlay'].includes(e.type)) return TIMEOUT_MS * 15
+  // Her sayfanın yazılışı belge büyüdükçe uzar; uzun taramada saatler süren okuma, son adımda sınıra takılıp boşa gitmesin.
+  if (e.type === 'many') return Math.max(TIMEOUT_MS * 15, e.edits.length * 5_000)
+  if (['shrink', 'redact', 'overlay'].includes(e.type)) return TIMEOUT_MS * 15
   return TIMEOUT_MS + ('pages' in e && Array.isArray(e.pages) ? e.pages.length * 5_000 : 0)
 }
 

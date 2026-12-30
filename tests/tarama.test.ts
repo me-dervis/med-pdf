@@ -9,7 +9,8 @@ import { imagesToPdf, type Env } from '../src/worker/jobs'
 import { png } from '../src/worker/layout'
 import { formulas, type Dash, type Token } from '../src/worker/formula'
 import { ocr } from '../src/worker/ocr'
-import { readScan } from '../src/worker/scan-edit'
+import { Reader } from '../src/worker/reader'
+import { misread, readScan, type Metric, type Raw } from '../src/worker/scan-edit'
 
 let env: Env
 beforeAll(async () => { env = { m: await loadPdfium(readFileSync(createRequire(import.meta.url).resolve('@embedpdf/pdfium/pdfium.wasm'))), progress: () => undefined } })
@@ -163,3 +164,58 @@ test('formüller görüntü olarak kalır; çizgili tablo ve altı çizili başl
   const title = [t('Deney', 100, 50, 34, 2), t('Sonuçları', 138, 50, 50, 2), t('Birinci', 110, 66, 34, 3), t('bölüm', 148, 66, 30, 3)]
   expect(run([...words, ...title], [{ at: 61, a: 100, b: 188 }])).toEqual([...words, ...title].map((w) => w.text))
 })
+
+test('düşük çözünürlük: i ile ı karışmaz, dar koyu şeritteki açık yazı açık kalır', async () => {
+  const lines = ['Sınır şartı için iki bilinmeyenli denklem yazılır,', 'ısı iletimi katı cisimlerin içinde hızlı ilerler.', 'Birimi belirtilen değişkenler tabloda verilmiştir.']
+  const { text, after, d, k } = await convert(await scan(107, (p, put) => {
+    p.drawRectangle({ x: 0, y: H - 27, width: 200, height: 13, color: rgb(0.95, 0.2, 0.55) })
+    p.drawRectangle({ x: 0, y: H - 39, width: 200, height: 12, color: rgb(0.15, 0.16, 0.18) })
+    put('TEMEL KAVRAMLAR', 40, 37, 9.5, [1, 1, 1])
+    lines.forEach((t, i) => put(t, 40, 90 + i * 22, 11))
+  }))
+  const words = lines.join(' ').split(' ')
+  expect(words.filter((w) => !text.includes(w)).length, text).toBeLessThan(3)
+  for (const b of d.editPage(0).blocks) for (const r of b.lines.flatMap((l) => l.runs)) if (b.rect.y / k < 42) expect(Math.min(...r.style.color), r.text).toBeGreaterThan(150)
+  let bright = 0
+  for (let y = 58; y < 76; y++) for (let x = 80; x < 280; x++) if (after.data[(y * after.width + x) * 4] > 150) bright++
+  expect(bright).toBeGreaterThan(250)
+  d.close()
+}, 60_000)
+
+test('yerine sığmayan sayı yanlış okunmuş sayılır, yazıya çevrilmez', () => {
+  const each = (t: string): number => [...t].reduce((n, c) => n + (c === '.' ? 0.3 : 0.55), 0)
+  const m: Metric = { width: each, area: each, top: () => 0.7, left: () => 0, ink: each }
+  const word = (text: string, line: number, real = text): Raw => { const ink = { x: 50, y: line * 20, w: each(real) * 10, h: 7 }; return { text, conf: 90, ink, cover: ink, base: line * 20 + 7, line, area: 10, slant: 1, color: [0, 0, 0] } }
+  const good = ['0.09', '0.14', '3.0', '0.17', '9.2', '11.5', '0.65', '0.88', '5.0'].map((t, i) => word(t, i))
+  expect(misread([...good, word('857', 10, '8.2'), word('0.165', 11, '0.16')], m).map((w) => w.text)).toEqual(['857', '0.165'])
+})
+
+test('çizgisi harflere değen türev, paydasından tanınıp bütün olarak görüntü kalır', () => {
+  const word = (text: string, x: number, y: number, w: number, line: number): Token => ({ text, ink: { x, y, w, h: 8 }, slant: 1, line })
+  const prose = ['Sıcaklık', 'dağılımı', 'aşağıdaki', 'eşitlikle', 'verilir'].map((t, i) => word(t, 20 + i * 45, 20, 40, 0))
+  const under = word('ax', 104, 62, 10, 1)
+  const marks = [...prose.map((t) => t.ink), under.ink, { x: 100, y: 50, w: 18, h: 10 }]
+  const [zone, ...more] = formulas([...prose, under], marks, [], [])
+  expect(more).toEqual([])
+  expect(zone.y).toBeLessThanOrEqual(50); expect(zone.y + zone.h).toBeGreaterThanOrEqual(70); expect(zone.y).toBeGreaterThan(30)
+  // Üstünde yazı olmayan aynı parça sıradan sözcüktür.
+  expect(formulas([...prose, under], [...prose.map((t) => t.ink), under.ink], [], [])).toEqual([])
+})
+
+test('okuyucu bir parçada çökerse sayfa kaybolmaz, o parça atlanıp baştan okunur', async () => {
+  interface Inner { json(): unknown; care: { asked: string }; digits(p: unknown, lines: unknown[]): void }
+  const inner = Reader.prototype as unknown as Inner
+  const real = inner.json
+  const asked: string[] = []
+  inner.json = function (this: Inner) { if (this.care.asked) { asked.push(this.care.asked); if (asked.length === 1) throw Object.assign(new Error('Aborted()'), { name: 'RuntimeError' }) } return real.call(this) }
+  try {
+    const src = await scan(150, (_, put) => { put('Ölçüm sonuçları aşağıda verilmiştir.', 30, 60, 12); put('Hız = 12,5 m/s ve K-7Qx = %38', 30, 90, 12); put('Isı akısı ile ısı iletimi ilişkilidir.', 30, 120, 12) })
+    const { text, d } = await convert(src); d.close()
+    expect(asked.length).toBeGreaterThan(1)
+    expect(asked.slice(1)).not.toContain(asked[0])
+    expect(lacking(text, ['Ölçüm', 'sonuçları', 'verilmiştir', 'iletimi'])).toEqual([])
+  } finally { inner.json = real }
+  // Ters dönmüş simge kutusu bütün sayfayı okunmaz kılmaz.
+  const reader = await Reader.start('eng')
+  expect(() => (reader as unknown as Inner).digits({ w: 10, h: 10, gray: new Uint8Array(100) }, [{ words: [{ text: '', conf: 0, low: true, box: { x0: 8, y0: 1, x1: 3, y1: 5 } }] }])).not.toThrow()
+}, 60_000)

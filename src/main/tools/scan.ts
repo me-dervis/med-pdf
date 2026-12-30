@@ -100,7 +100,7 @@ export const scanTools: Record<string, Handler> = {
     none(d)
     const full = sorted(d.done).filter((p) => p.words.length)
     if (!full.length) return { message: 'Bu sayfalarda okunabilen bir yazı bulunamadı' }
-    tell('Yazılar sayfalara yerleştiriliyor', 100)
+    tell(full.length > 200 ? 'Yazılar sayfalara yerleştiriliyor. Uzun belgede birkaç dakika sürebilir' : 'Yazılar sayfalara yerleştiriliyor', 100)
     const list = full.map((p): Edit => ({ type: 'lift', page: p.page, dpi: p.dpi, words: p.words, picture: p.picture, rules: p.rules }))
     const lines = [...problems([...r.failed, ...d.failed]), ...full.filter((p) => p.confidence < 88 || p.skipped > 8).map((p) => ({ page: p.page, text: `Yazı tanıma güveni yüzde ${Math.round(p.confidence)}.${p.skipped ? ` Okunamayan ${p.skipped} parça görüntü olarak bırakıldı.` : ''}`, state: 'bad' as const }))]
     const kept = full.reduce((n, p) => n + p.formulas, 0)

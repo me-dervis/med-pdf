@@ -245,9 +245,11 @@ export function picture(d: PdfDocument, index: number, dpi: number, paint?: Pain
   return jpeg.encode({ data: Buffer.from(bmp.data.buffer, bmp.data.byteOffset, bmp.data.length), width: bmp.width, height: bmp.height }, 88).data
 }
 /** Sayfanın bütün içeriği yerine verilen görüntüyü koyar. */
-export function onlyPicture(d: PdfDocument, index: number, jpg: Uint8Array, keepNotes: boolean): void {
+export const onlyPicture = (d: PdfDocument, index: number, jpg: Uint8Array, keepNotes: boolean): void => d.withPage(index, (page) => { layPicture(d, page, jpg, keepNotes); commit(d, page) })
+/** Sayfa henüz yazılmaz: her yazışta PDFium bütün belgeyi baştan tarar. */
+export function layPicture(d: PdfDocument, page: number, jpg: Uint8Array, keepNotes: boolean): void {
   const { m } = d
-  d.withPage(index, (page) => withAt(d, page, (at, w, h) => {
+  withAt(d, page, (at, w, h) => {
     if (!keepNotes) for (let k = m.FPDFPage_GetAnnotCount(page) - 1; k >= 0; k--) m.FPDFPage_RemoveAnnot(page, k)
     for (const o of objects(d, page)) if (m.FPDFPage_RemoveObject(page, o)) m.FPDFPageObj_Destroy(o)
     const obj = m.FPDFPageObj_NewImageObj(d.doc)
@@ -257,8 +259,7 @@ export function onlyPicture(d: PdfDocument, index: number, jpg: Uint8Array, keep
     const [bx, by] = at(0, 0)
     m.FPDFImageObj_SetMatrix(obj, ax - ox, ay - oy, bx - ox, by - oy, ox, oy)
     m.FPDFPage_InsertObject(page, obj)
-    commit(d, page)
-  }))
+  })
 }
 
 /**

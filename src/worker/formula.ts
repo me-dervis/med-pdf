@@ -2,7 +2,7 @@
 import type { Rect } from '../shared/types'
 
 /** Okunmuş sözcük. `slant` 1'den ne kadar büyükse yazı o kadar eğiktir. */
-export interface Token { text: string; ink: Rect; slant: number; line: number }
+export interface Token { text: string; ink: Rect; slant: number; line: number; /** Kesin okunmadıysa sözcük sanılan parça simge olabilir. */ sure?: boolean }
 /** Yatay çizgi. */
 export interface Dash { at: number; a: number; b: number }
 
@@ -14,7 +14,7 @@ const holds = (r: Rect, q: Rect): boolean => { const [x, y] = [middle(q), q.y + 
 /** Formülün sağ kıyıdaki numarası: (5), (2.1). */
 const numbered = (t: Token): boolean => /^\(\d+([.-]\d+)*[a-z]?\)$/.test(t.text)
 /** Formülde de geçebilen işlev adları dışındaki uzunca sözcük. */
-const wordy = (t: Token): boolean => /\p{L}{4,}/u.test(t.text) && !/^\(?(sinh|cosh|tanh|sin|cos|tan|cot|log|exp|lim|max|min)/i.test(t.text)
+const wordy = (t: Token): boolean => t.sure !== false && /\p{L}{4,}/u.test(t.text) && !/^\(?(sinh|cosh|tanh|sin|cos|tan|cot|log|exp|lim|max|min)/i.test(t.text)
 
 /** Çizginin hem üstünde hem altında ortalanmış, ondan taşmayan kısa yazı varsa kesirdir. Tablo ve alt çizgi değildir. */
 function fraction(bar: Dash, marks: Rect[], tokens: Token[], cap: number): Rect | null {
@@ -22,7 +22,8 @@ function fraction(bar: Dash, marks: Rect[], tokens: Token[], cap: number): Rect 
   const near = marks.filter((m) => m.h > cap * 0.3 && right(m) > bar.a - 0.3 * cap && m.x < bar.b + 0.3 * cap)
   const side = (up: boolean): Rect | null => {
     const gap = (m: Rect): number => up ? bar.at - low(m) : m.y - bar.at
-    const first = near.filter((m) => gap(m) > -0.15 * cap && gap(m) < cap && middle(m) > bar.a && middle(m) < bar.b)
+    // Küçük harfin üstü boştur; payda çizgiden daha uzak görünür.
+    const first = near.filter((m) => gap(m) > -0.15 * cap && gap(m) < cap * (up ? 1 : 1.35) && middle(m) > bar.a && middle(m) < bar.b)
     if (!first.length) return null
     const band = join(first)
     const row = near.filter((m) => Math.min(low(m), low(band)) - Math.max(m.y, band.y) > 0.75 * m.h).sort((a, b) => a.x - b.x)
@@ -53,6 +54,11 @@ export function formulas(tokens: Token[], marks: Rect[], bars: Dash[], walls: Da
   const dashes = [...bars, ...marks.filter((m) => m.w > cap * 0.8 && m.h < cap * 0.25 && m.w > m.h * 4).map((m): Dash => ({ at: m.y + m.h / 2, a: m.x, b: right(m) }))]
     .filter((b) => !walls.some((w) => w.at > b.a - 3 && w.at < b.b + 3 && w.a < b.at + 3 && w.b > b.at - 3))
   const seeds = dashes.flatMap((b) => fraction(b, marks, tokens, cap) ?? [])
+  // Türevin paydası (∂x, dy): çizgisi harflere değdiğinden ayrı bulunamasa da üstünde yazı durur.
+  for (const t of free) if (/^[ad∂ðô][xyzrt]$/.test(t.text)) {
+    const above = marks.filter((m) => m.h > cap * 0.3 && t.ink.y - low(m) > -0.2 * cap && t.ink.y - low(m) < 1.2 * cap && middle(m) > t.ink.x - 0.5 * cap && middle(m) < right(t.ink) + 0.5 * cap)
+    if (above.length) seeds.push(join([t.ink, ...above]))
+  }
   const inMath = (t: Token): boolean => t.slant > 1.15 && /^[^\p{L}]*\p{L}{1,3}[^\p{L}]*$/u.test(t.text)
   // Kesirsiz eşitlik: kısa eğik harfler ve eşittir. Birim tablosunda harfler diktir.
   // Eşittir okunamamışsa birkaç eğik harf aranır.
