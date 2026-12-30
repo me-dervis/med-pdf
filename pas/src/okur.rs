@@ -259,18 +259,66 @@ impl Motor {
 }
 impl Drop for Motor { fn drop(&mut self) { unsafe { tess_kapat(self.0) } } }
 
+/// Rakamların üst simge biçimi.
+pub fn superscript(t: &str) -> String { t.chars().map(|c| match c { '0'..='9' => ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'][c as usize - 48], '-' => '⁻', c => c }).collect() }
+/// Ayrı satır sanılan üst simge (m²), solundaki sözcüğe eklenir.
+fn attach(l: &mut Vec<crate::yerlesik::Satir>) {
+    let mut i = 0;
+    while i < l.len() {
+        let one = (l[i].len() == 1 && len(&l[i][0].0) < 3 && digits_only(&l[i][0].0)).then(|| l[i][0].clone());
+        let host = one.as_ref().and_then(|(_, b)| l.iter().enumerate().filter(|(k, _)| *k != i).find_map(|(k, q)| q.iter().position(|(t, w)| {
+            letter(t) && b[0] >= w[0] + w[2] * 0.5 && b[0] - (w[0] + w[2]) < b[3] * 0.6 && b[0] - (w[0] + w[2]) > -b[2] && b[1] + b[3] < w[1] + w[3] - b[3] * 0.25 && b[1] + b[3] > w[1] - b[3] * 0.6 && b[3] < w[3] * 1.2
+        }).map(|n| (k, n))));
+        let (Some((t, b)), Some((k, n))) = (one, host) else { i += 1; continue };
+        let (text, w) = &mut l[k][n];
+        *text += &superscript(&t);
+        let (x1, y1) = ((w[0] + w[2]).max(b[0] + b[2]), w[1] + w[3]);
+        w[1] = w[1].min(b[1]); w[2] = x1 - w[0]; w[3] = y1 - w[1];
+        l.remove(i);
+    }
+}
+/// Rakamla biten sözcüğün sonunda satırın üstünde kalan kaç rakam var? Harfler ayrı ayrı görünmüyorsa 0.
+fn raised(g: &[u8], w: usize, b: &Kutu, t: &str) -> usize {
+    let tail = t.bytes().rev().take_while(u8::is_ascii_digit).count();
+    let (x0, y0, x1, y1) = (b.x0.max(0) as usize, b.y0.max(0) as usize, (b.x1.max(0) as usize).min(w.saturating_sub(1)), (b.y1.max(0) as usize).min((g.len() / w.max(1)).saturating_sub(1)));
+    if tail == 0 || len(t) < 2 || x1 <= x0 || y1 <= y0 { return 0 }
+    // Her harfin en alt ve en üst noktası; arada boş sütun olan yer harf sınırıdır.
+    let mut signs: Vec<(usize, usize)> = vec![];
+    let mut open = false;
+    for x in x0..=x1 {
+        let ink: Vec<usize> = (y0..=y1).filter(|y| g[y * w + x] < 140).collect();
+        let (Some(a), Some(z)) = (ink.first(), ink.last()) else { open = false; continue };
+        if open { let s = signs.last_mut().unwrap(); *s = (s.0.min(*a), s.1.max(*z)) } else { signs.push((*a, *z)); open = true }
+    }
+    if signs.len() != len(t) { return 0 }
+    let low = signs.iter().map(|s| s.1).max().unwrap() as f64;
+    let tall = signs.iter().map(|s| s.1 - s.0).max().unwrap() as f64;
+    let n = signs.iter().rev().take(tail).take_while(|s| low - s.1 as f64 > tall * 0.32 && ((s.1 - s.0) as f64) < tall * 0.75).count();
+    if n < len(t) { n } else { 0 }
+}
+/// Satırların ortanca eğimi: harfi sarkmayan ilk ve son sözcüğün altından ölçülür. Az satırda eğim aranmaz.
+fn lean(l: &[crate::yerlesik::Satir]) -> f64 {
+    let v: Vec<f64> = l.iter().filter_map(|l| {
+        let f: Vec<&[f64; 4]> = l.iter().filter(|w| !has(&w.0, HANGS) && letter(&w.0)).map(|w| &w.1).collect();
+        let (a, b) = (f.first()?, f.last()?);
+        let wide = b[0] - a[0];
+        (wide > a[3].max(b[3]) * 8.0).then(|| (b[1] + b[3] - a[1] - a[3]) / wide)
+    }).collect();
+    if v.len() < 5 { 0.0 } else { middle(v) }
+}
+
 /// Okunan sayfa ve harfleri.
 pub struct Sayfa { pub pic: Resim, pub p: Kagit, pub bars: Vec<Cizgi>, pub marks: Vec<Kutu> }
 type Key = (bool, i32, i32, i32, i32, i32, i32, i32);
 pub struct Okur {
-    langs: String, main: Motor, second: Option<Motor>, second_ready: bool,
+    langs: String, own: Option<Option<crate::yerlesik::Motor>>, main: Motor, second: Option<Motor>, second_ready: bool,
     /// Tesseract nadiren tek bir parçayı okurken çöker. `asked`: son sorulan yer, `skip`: bu sayfada çökerten yerler.
     asked: Cell<Option<Key>>, skip: HashSet<Key>,
 }
 unsafe impl Send for Okur {}
 
 impl Okur {
-    pub fn new(langs: &str) -> R<Okur> { Ok(Okur { langs: langs.into(), main: Motor::open(langs)?, second: None, second_ready: false, asked: Cell::new(None), skip: HashSet::new() }) }
+    pub fn new(langs: &str) -> R<Okur> { Ok(Okur { langs: langs.into(), own: None, main: Motor::open(langs)?, second: None, second_ready: false, asked: Cell::new(None), skip: HashSet::new() }) }
     /// `deskew`: eğri sayfa düzeltilsin mi. `show`: sayfayı çizer; verilen açı kadar düzeltilmiş olarak. Dönen açı sayfanın eğikliğidir.
     pub fn read(&mut self, deskew: bool, show: &mut dyn FnMut(f64) -> Result<Sayfa, Hata>) -> R<(f64, Sayfa, Vec<Dizi>)> {
         self.skip.clear();
@@ -289,6 +337,45 @@ impl Okur {
                 r => return r.map(|(s, l)| (turn.unwrap_or(0.0), s, l))
             }
         }
+    }
+    /// Sayfayı bilgisayarın kendi motoruyla okur; motor yoksa ya da okuyamadıysa `None`. Yalnızca arama katmanı için: harf harf güven bilinmez.
+    /// `show`: sayfanın gri görüntüsü, eni ve boyu; görüntü hazırlığı gerekmez.
+    pub fn quick(&mut self, deskew: bool, show: &mut dyn FnMut(f64) -> Result<(Vec<u8>, usize, usize), Hata>) -> R<Option<(f64, Vec<Dizi>)>> {
+        let langs = &self.langs;
+        let Some(m) = self.own.get_or_insert_with(|| crate::yerlesik::Motor::new(langs)) else { return Ok(None) };
+        let (mut g, w, h) = show(0.0)?;
+        let mut across = w;
+        let Some(mut found) = m.read(&g, w, h) else { return Ok(None) };
+        let mut slope = lean(&found);
+        let mut angle = 0.0;
+        if deskew && (0.25..=15.0).contains(&slope.atan().to_degrees().abs()) {
+            angle = -slope.atan().to_degrees(); // PDF'te yukarı artıdır
+            let (g2, w, h) = show(angle)?;
+            let Some(f) = m.read(&g2, w, h) else { return Ok(None) };
+            (found, g, across) = (f, g2, w);
+            slope = 0.0;
+        }
+        attach(&mut found);
+        let lines = found.into_iter().map(|l| {
+            let mut words: Vec<Sozcuk> = vec![];
+            for (mut text, [x, y, w, h]) in l {
+                let box_ = Kutu { x0: x as i32, y0: y as i32, x1: (x + w) as i32, y1: (y + h) as i32 };
+                // “1.250” ikiye bölünüp ilk rakamı ı sanılabilir.
+                if let Some(o) = words.last_mut() && ["ı", "I", "l", "i", "1"].contains(&o.text.as_str()) && text.starts_with(['.', ',']) && digit(&text) && (box_.x0 - o.box_.x1) as f64 <= h * 0.5 {
+                    o.text = format!("1{text}"); o.box_ = join(&[o.box_, box_]); continue
+                }
+                let up = raised(&g, across, &box_, &text);
+                if up > 0 { let at = text.len() - up; text = text[..at].to_string() + &superscript(&text[at..]) }
+                words.push(Sozcuk { text, conf: 90.0, box_, ..Default::default() })
+            }
+            let (x0, x1) = (words[0].box_.x0, words.last().unwrap().box_.x1);
+            // Taban çizgisi, harfi sarkmayan sözcüklerin altından geçer.
+            let foot = |w: &Sozcuk| w.box_.y1 as f64 - slope * (mx(&w.box_) - x0 as f64);
+            let feet: Vec<f64> = words.iter().filter(|w| !has(&w.text, HANGS)).map(foot).collect();
+            let y = if feet.is_empty() { middle(words.iter().map(|w| foot(w) - high(&w.box_) * 0.2).collect()) } else { middle(feet) };
+            Dizi { baseline: Kutu { x0, y0: y as i32, x1, y1: (y + slope * (x1 - x0) as f64) as i32 }, words }
+        }).collect();
+        Ok(Some((angle, lines)))
     }
     fn attempt(&mut self, show: &mut dyn FnMut(f64) -> Result<Sayfa, Hata>, turn: &mut Option<f64>) -> R<(Sayfa, Vec<Dizi>)> {
         let mut s = show(turn.unwrap_or(0.0))?;
@@ -719,7 +806,7 @@ fn pound(t: &str) -> String {
 pub fn ters_kutu() {
     let mut lines = vec![Dizi { baseline: Kutu::default(), words: vec![Sozcuk { text: "x".into(), low: true, box_: Kutu { x0: 8, y0: 1, x1: 3, y1: 5 }, ..Default::default() }] }];
     let p = crate::resim::paper(&crate::resim::Resim { data: vec![0; 400], w: 10, h: 10 });
-    let r = Okur { langs: "".into(), main: Motor(std::ptr::null_mut(), Cell::default()), second: None, second_ready: true, asked: Cell::new(None), skip: HashSet::new() };
+    let r = Okur { langs: "".into(), own: None, main: Motor(std::ptr::null_mut(), Cell::default()), second: None, second_ready: true, asked: Cell::new(None), skip: HashSet::new() };
     let _ = r.digits(&p, &mut lines);
     std::mem::forget(r);
 }
@@ -733,5 +820,35 @@ mod tests {
         assert_eq!(area(b(90, 40, 99, 49), 6, 6, (100, 50)), Some([84, 34, 16, 16]));
         assert_eq!(area(b(0, 0, 99, 49), 6, 6, (100, 50)), Some([0, 0, 100, 50]));
         assert_eq!(area(b(120, 10, 130, 20), 6, 6, (100, 50)), None);
+    }
+}
+
+#[cfg(test)]
+mod hizli {
+    use super::*;
+    fn word(t: &str, x: f64, y: f64, w: f64, h: f64) -> (String, [f64; 4]) { (t.into(), [x, y, w, h]) }
+    #[test]
+    fn detached_exponent_joins_its_unit() {
+        let mut l = vec![vec![word("2", 126.0, 95.0, 8.0, 12.0)], vec![word("Alan", 10.0, 90.0, 60.0, 30.0), word("25", 76.0, 90.0, 24.0, 30.0), word("m", 104.0, 100.0, 20.0, 20.0)], vec![word("7", 300.0, 95.0, 8.0, 12.0)]];
+        attach(&mut l);
+        assert_eq!(l.iter().map(|l| l.iter().map(|w| w.0.as_str()).collect::<Vec<_>>().join(" ")).collect::<Vec<_>>(), ["Alan 25 m²", "7"]);
+    }
+    #[test]
+    fn small_raised_digit_is_an_exponent() {
+        let (w, h) = (60, 40);
+        let mut g = vec![255u8; w * h];
+        let mut bar = |x: usize, y0: usize, y1: usize| for y in y0..y1 { for x in x..x + 4 { g[y * w + x] = 0 } };
+        bar(5, 5, 35); bar(15, 5, 35); bar(25, 2, 18);
+        let b = Kutu { x0: 3, y0: 0, x1: 32, y1: 38 };
+        assert_eq!((raised(&g, w, &b, "104"), raised(&g, w, &b, "1x4"), raised(&g, w, &b, "14")), (1, 1, 0));
+        let flat: Vec<u8> = (0..w * h).map(|i| if (5..35).contains(&(i / w)) && i % w % 10 < 4 { 0 } else { 255 }).collect();
+        assert_eq!(raised(&flat, w, &Kutu { x0: 0, y0: 0, x1: 29, y1: 38 }, "104"), 0);
+    }
+    /// Sağa doğru alçalan satır, PDF'te eksi açıdır; ters işaret sayfayı iki kat eğer.
+    #[test]
+    fn slope_of_a_falling_page_is_positive() {
+        let l: Vec<_> = (0..8).map(|i| { let y = 100.0 + i as f64 * 40.0; vec![word("ne", 100.0, y, 40.0, 20.0), word("orta", 500.0, y + 4.0, 60.0, 20.0), word("son", 1100.0, y + 10.0, 60.0, 20.0)] }).collect();
+        assert!((lean(&l) - 0.01).abs() < 1e-9);
+        assert_eq!(lean(&l[..3]), 0.0);
     }
 }

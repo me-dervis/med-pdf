@@ -125,7 +125,10 @@ impl Ortak {
         if reader.is_none() { *reader = Some(Okur::new(&self.langs)?) }
         let r = reader.as_mut().unwrap();
         if j.kind == Tur::Oku { return Ok((pack(&lift_read(r, dpi, &self.fonts, &mut show)?), vec![])) }
-        let (angle, _, lines) = r.read(j.deskew, &mut show)?;
+        let own = if std::env::var_os("MEDPDF_TESSERACT").is_some() { None } else {
+            r.quick(j.deskew, &mut |angle| { let p = self.draw(j.page, dpi, angle)?; Ok((p.data.chunks_exact(4).map(|c| ((c[0] as u32 * 77 + c[1] as u32 * 150 + c[2] as u32 * 29) >> 8) as u8).collect(), p.w, p.h)) })?
+        };
+        let (angle, lines) = match own { Some(q) => q, None => { let (a, _, l) = r.read(j.deskew, &mut show)?; (a, l) } };
         let words = layer(&lines, dpi);
         let mean = words.iter().map(|w| w.conf).sum::<f64>() / words.len().max(1) as f64;
         let mut s = format!("{{\"angle\":{angle},\"words\":{},\"confidence\":{mean},\"items\":[", words.len());

@@ -49,6 +49,16 @@ rustls-native-certs = "0.8.5"
 [target.'cfg(not(target_os = "linux"))'.dependencies]
 ureq = { version = "3.6.1", default-features = false, features = ["native-tls"] }
 
+# Windows'un kendi yazı tanıması.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = ["Globalization", "Graphics_Imaging", "Media_Ocr", "Storage_Streams"] }
+
+# Mac'in kendi yazı tanıması.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-vision = { version = "0.3", default-features = false, features = ["std", "VNRequest", "VNRequestHandler", "VNRecognizeTextRequest", "VNObservation", "VNTypes", "objc2-core-foundation"] }
+
 # Linux dağıtımlarının OpenSSL sürümleri birbirini tutmaz; orada güvenli bağlantı uygulamanın içindedir, kök sertifikalar yine sistemindir.
 [target.'cfg(target_os = "linux")'.dependencies]
 ureq = { version = "3.6.1", default-features = false, features = ["rustls", "platform-verifier"] }

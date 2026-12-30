@@ -66,6 +66,8 @@ mod ag {
 }
 #[path = "../../../pas/src/formul.rs"]
 mod formul;
+#[path = "../../../pas/src/yerlesik.rs"]
+mod yerlesik;
 #[path = "../../../pas/src/okur.rs"]
 mod okur;
 #[path = "../../../pas/src/yazi.rs"]

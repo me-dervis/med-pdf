@@ -305,7 +305,7 @@ impl Belge {
             let (pw, ph) = self.size_of(page);
             let s = scale.min((MAX_PIXELS / (pw * ph).max(1.0)).sqrt());
             let (w, h) = (round(pw * s).max(1.0), round(ph * s).max(1.0));
-            let fold = if o.crisp && s < 2.5 && w * h * 4.0 <= MAX_PIXELS && self.scanned(page, pw * ph) { 2 } else { 1 };
+            let fold = if o.crisp && s < 2.5 && w * h * 4.0 <= MAX_PIXELS && self.scanned(page, pw * ph).is_some_and(|d| d == 0.0 || s < d * 0.7) { 2 } else { 1 };
             let lcd = o.crisp && fold == 1;
             let (w, h) = (w as c_int, h as c_int);
             let (width, height) = (w * fold, h * fold);
@@ -323,15 +323,19 @@ impl Belge {
             }
         })
     }
-    /// Sayfanın çoğunu tek bir resim kaplıyor mu?
-    fn scanned(&self, page: H, area: f64) -> bool {
+    /// Sayfanın çoğunu tek bir resim kaplıyorsa onun sıklığı (nokta başına görüntü noktası; bilinmiyorsa 0). Ekrandan pek sık olmayan resmi iki kat çizmek netlik katmaz, süreyi ikiye katlar.
+    fn scanned(&self, page: H, area: f64) -> Option<f64> {
         let m = self.m;
         unsafe {
-            (0..(m.FPDFPage_CountObjects)(page).min(40)).any(|i| {
+            (0..(m.FPDFPage_CountObjects)(page).min(40)).find_map(|i| {
                 let o = (m.FPDFPage_GetObject)(page, i);
-                if (m.FPDFPageObj_GetType)(o) != 3 { return false }
+                if (m.FPDFPageObj_GetType)(o) != 3 { return None }
                 let (mut l, mut b, mut r, mut t) = (0f32, 0f32, 0f32, 0f32);
-                (m.FPDFPageObj_GetBounds)(o, &mut l, &mut b, &mut r, &mut t) != 0 && (r as f64 - l as f64) * (t as f64 - b as f64) > area * 0.5
+                if (m.FPDFPageObj_GetBounds)(o, &mut l, &mut b, &mut r, &mut t) == 0 { return None }
+                let space = (r as f64 - l as f64) * (t as f64 - b as f64);
+                if space <= area * 0.5 { return None }
+                let (mut w, mut h) = (0u32, 0u32);
+                Some(if (m.FPDFImageObj_GetImagePixelSize)(o, &mut w, &mut h) != 0 { (w as f64 * h as f64 / space).sqrt() } else { 0.0 })
             })
         }
     }
