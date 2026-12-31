@@ -1,7 +1,7 @@
 {
   "name": "med-pdf",
   "productName": "MED-PDF",
-  "version": "0.22.0",
+  "version": "0.22.1",
   "description": "Çökmeye dayanıklı PDF uygulaması",
   "license": "MIT",
   "main": "out/main/index.js",

@@ -68,7 +68,7 @@ Kayıt kuralı: imzalı belgeler artımlı kaydedilir (özgün baytlar korunur).
 ## Sürüm yayımlama
 
 1. Sürümü `uyg/pencere/tauri.conf.json`, `uyg/*/Cargo.toml` ve `package.json` içinde artır ve gönder.
-2. Aynı numarayla etiket gönder: `git tag v0.22.0`, ardından `git push origin v0.22.0`.
+2. Aynı numarayla etiket gönder: `git tag v0.22.1`, ardından `git push origin v0.22.1`.
 3. GitHub Actions dört platformu derler ve sınar. Hepsi geçerse taslak sürüm oluşur; notları yazıp yayımla. `deneme/` ile başlayan dallar aynı işi yayımlamadan yapar.
 
 Kurulu uygulamalar açılışta ve 6 saatte bir denetler, yeni sürümü indirir. **Şimdi güncelle** denince kurulum menüsü çıkmadan yenilenir ve yeniden açılır (Windows: `build/guncelleme.nsh`, Mac ve Linux: `uyg/cekirdek/src/guncelle.rs`). Güncelleme kaynağı derleme sırasında `GITHUB_REPOSITORY=sahip/depo` değişkeninden alınır.

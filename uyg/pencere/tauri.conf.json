@@ -1,4 +1,4 @@
-{ "$schema": "https://schema.tauri.app/config/2", "productName": "MED-PDF", "version": "0.22.0", "identifier": "org.medpdf.app",
+{ "$schema": "https://schema.tauri.app/config/2", "productName": "MED-PDF", "version": "0.22.1", "identifier": "org.medpdf.app",
   "build": { "frontendDist": "../../out/renderer" },
   "app": { "windows": [], "security": { "csp": "default-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; media-src blob:; connect-src ipc: http://ipc.localhost" } },
   "bundle": { "active": false, "icon": ["simge/icon.ico", "simge/icon.png", "simge/icon.icns"] } }

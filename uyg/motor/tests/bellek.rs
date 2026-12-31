@@ -52,9 +52,16 @@ fn start() -> Deneme {
         if std::env::var_os("MEDPDF_DIL").is_none() { unsafe { std::env::set_var("MEDPDF_DIL", root().join("yerel/dil")) } }
         // Burada tanıma değil belge sınanır: her bilgisayarda aynı motor okur. MEDPDF_YERLESIK=1, Windows'un kendi motoruyla dener.
         if std::env::var_os("MEDPDF_YERLESIK").is_none() { unsafe { std::env::set_var("MEDPDF_TESSERACT", "1") } }
-        std::env::var_os("MEDPDF_YEREL").map_or_else(|| root().join(format!("yerel/{os}-{}", if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" })), PathBuf::from)
+        let from = std::env::var_os("MEDPDF_YEREL").map_or_else(|| root().join(format!("yerel/{os}-{}", if cfg!(target_arch = "aarch64") { "arm64" } else { "x64" })), PathBuf::from).join(lib);
+        let bytes = std::fs::read(&from).unwrap_or_else(|e| panic!("PDFium yok: {} (yerel/kur.sh ya da MEDPDF_YEREL): {e}", from.display()));
+        // Tarama, PDFium'un yanındaki kopyalarını ister; paketteki gibi burada da kurulur (paket.mjs).
+        let to = Path::new(env!("CARGO_TARGET_TMPDIR")).join("pdfium");
+        std::fs::create_dir_all(&to).unwrap();
+        for name in std::iter::once(lib.to_string()).chain((1..=3).map(|i| lib.replace('.', &format!("-{i}.")))) {
+            if std::fs::read(to.join(&name)).ok().as_ref() != Some(&bytes) { std::fs::write(to.join(&name), &bytes).unwrap() }
+        }
+        to
     });
-    assert!(yerel.join(lib).exists(), "PDFium yok: {} (yerel/kur.sh ya da MEDPDF_YEREL)", yerel.join(lib).display());
     let dir = std::env::temp_dir().join(format!("medpdf-bellek-{}-{}", std::process::id(), NO.fetch_add(1, Ordering::Relaxed)));
     std::fs::create_dir_all(&dir).unwrap();
     let win = Arc::new(Sahte::default());
