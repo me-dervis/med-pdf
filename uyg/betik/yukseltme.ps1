@@ -4,8 +4,6 @@ $ErrorActionPreference = 'Stop'
 if (-not $env:GITHUB_ACTIONS) { throw 'Bu deneme kurulu uygulamayı değiştirir; yalnızca GitHub Actions üzerinde çalışır.' }
 $new = Get-Item dist/MED-PDF-Kurulum-*.exe | Select-Object -First 1
 $version = (Get-Content uyg/pencere/tauri.conf.json -Raw | ConvertFrom-Json).version
-$old = Join-Path $env:RUNNER_TEMP 'eski.exe'
-Invoke-WebRequest 'https://github.com/me-dervis/med-pdf/releases/download/v0.21.6/MED-PDF-Kurulum-0.21.6.exe' -OutFile $old -UseBasicParsing
 Add-Type @'
 using System; using System.Text; using System.Collections.Generic; using System.Runtime.InteropServices;
 public static class Pencereler {
@@ -32,10 +30,14 @@ function Installed {
     if ($e) { return $e }
   }
 }
+# 0.21.6 eski altyapıyla, 0.21.7 bugünkü altyapıyla yazılmıştır; ikisinden de geçiş denenir.
+foreach ($from in '0.21.7', '0.21.6') {
+$old = Join-Path $env:RUNNER_TEMP "eski-$from.exe"
+Invoke-WebRequest "https://github.com/me-dervis/med-pdf/releases/download/v$from/MED-PDF-Kurulum-$from.exe" -OutFile $old -UseBasicParsing
 foreach ($mode in '/currentuser', '/allusers') {
   Start-Process $old -ArgumentList '/S', $mode -Wait
   $was = Installed
-  if ($was.DisplayVersion -ne '0.21.6') { throw "0.21.6 kurulamadı ($mode)" }
+  if ($was.DisplayVersion -ne $from) { throw "$from kurulamadı ($mode)" }
   $p = Start-Process $new.FullName -ArgumentList '--updated', '--force-run' -PassThru
   $menu = ''; $app = $null; $card = $false; $end = (Get-Date).AddSeconds(120)
   while ((Get-Date) -lt $end -and -not ($p.HasExited -and $app)) {
@@ -64,4 +66,5 @@ foreach ($mode in '/currentuser', '/allusers') {
   Stop-Process -Id $app.Id -Force; Start-Sleep 3
   Start-Process (Join-Path $folder 'Uninstall MED-PDF.exe') -ArgumentList '/S', $mode -Wait; Start-Sleep 8
   if (Installed) { throw "Kaldırılamadı ($mode)" }
+}
 }
