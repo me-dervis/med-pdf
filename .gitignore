@@ -12,3 +12,9 @@ graphify-out/
 # İç notlar
 /pdf-uygulamasi-plani.md
 /YAPILACAKLAR.md
+
+# Derleme ara ürünleri (yerel/kur.sh ve uyg/)
+/ara*/
+/yerel/*-*/
+uyg/target/
+!tests/ornek/**

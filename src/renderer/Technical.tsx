@@ -1,5 +1,6 @@
 /** Teknik çizim yardımcıları: ölçme, cetvel, ızgara, kılavuz, imleç yeri ve katmanlar. Hiçbiri belgeyi kendiliğinden değiştirmez. */
 import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { flushSync } from 'react-dom'
 import { crosses, degreesText, lengthOf, locate, MM, real, result, show, UNITS, type Layer, type Measured, type MeasureKind, type PageFacts, type Unit } from '../shared/measure'
 import type { Proof } from '../shared/proof'
 import type { Point } from '../shared/shapes'
@@ -112,7 +113,7 @@ export function TechLayer({ index, k, width, height }: { index: number; k: numbe
         const pos = (e: React.PointerEvent): number => { const b = el.current!.getBoundingClientRect(); return (g.axis === 'x' ? e.clientX - b.left : e.clientY - b.top) / k }
         return <i key={g.i} className={`guide ${g.axis}`} title="Taşımak için sürükle, silmek için çift tıkla" style={g.axis === 'x' ? { left: v * k } : { top: v * k }}
           onPointerDown={(e) => { e.stopPropagation(); e.currentTarget.setPointerCapture(e.pointerId); setDrag({ i: g.i, at: g.at }) }}
-          onPointerMove={(e) => { if (drag?.i === g.i) setDrag({ i: g.i, at: pos(e) }) }}
+          onPointerMove={(e) => { if (drag?.i === g.i) flushSync(() => setDrag({ i: g.i, at: pos(e) })) }}
           onPointerUp={() => { if (drag) change((t) => ({ ...t, guides: t.guides.map((q, i) => i === drag.i ? { ...q, at: drag.at } : q) })); setDrag(null) }}
           onDoubleClick={(e) => { e.stopPropagation(); change((t) => ({ ...t, guides: t.guides.filter((_, i) => i !== g.i) })) }} />
       })}

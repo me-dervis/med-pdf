@@ -2,6 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { PDFDocument, PDFName, rgb, cmyk } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
+import { makePdf } from './fixtures'
 import { answers, button, dir, drawn, file, launch, page, shots, tool, values } from './harness'
 
 const start = async (name: string): Promise<void> => {
@@ -99,3 +100,25 @@ test('baskı sınırı, hedef ve XFA araçları', async () => {
   expect(await tool('dropScripts', id)).toMatchObject({ message: expect.stringContaining('silindi') })
   expect(await tool('scripts', id)).toMatchObject({ report: { title: 'JavaScript yok' } })
 }, 60_000)
+
+test('araç çalışırken belge kapatılamaz; durdurunca kapanır ve öteki belge kullanılabilir', async () => {
+  await launch(await file('kisa.pdf', await makePdf()), await file('uzun.pdf', await makePdf({ pages: Array.from({ length: 1200 }, (_, i) => `Sayfa ${i}`) })))
+  await expect.poll(() => page.locator('.tab').count()).toBe(2)
+  await drawn(0)
+  await start('PDF/A’ya çevir')
+  await button('Çevir', true).click()
+  await button('Durdur').waitFor()
+  await page.keyboard.press('Control+w')
+  await page.getByText('Bu belgede bir iş sürüyor').waitFor()
+  expect(await page.evaluate(() => document.activeElement?.textContent)).toBe('Durdur')
+  await page.screenshot({ path: `${shots}/is-surerken-kapat.png` })
+  expect(await page.locator('.tab').count()).toBe(2)
+  await button('Durdur').click()
+  await button('Çevir', true).and(page.locator(':enabled')).waitFor()
+  await page.keyboard.press('Control+w')
+  await expect.poll(() => page.locator('.tab').count()).toBe(1)
+  expect(await page.locator('dialog[open]').count()).toBe(0)
+  await drawn(0)
+  await button('1. sayfayı sil').click()
+  await expect.poll(() => page.locator('.thumbs li').count()).toBe(2)
+}, 90_000)

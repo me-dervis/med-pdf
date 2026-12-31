@@ -28,7 +28,9 @@ export function Sidebar({ doc, page, busy, onGo, onEdit, onInsert, onNote, onNam
   const setTab = (t: TabName): void => { localStorage.setItem(TAB, t); choose(t) }
   const [selected, setSelected] = useState<number[]>([])
   const [drop, setDrop] = useState<number | null>(null)
-  const dragged = useRef<number | null>(null)
+  /** Sürüklenen küçük resim. Tarayıcının kendi sürüklemesi Mac penceresinde çalışmadığı için fareyle izlenir. */
+  const dragged = useRef<{ from: number; x: number; y: number; at: number | null; on: boolean; timer: number } | null>(null)
+  const moved = useRef(false)
   const count = doc.info.pages.length
   useEffect(() => setSelected([]), [doc.id, count])
 
@@ -44,6 +46,32 @@ export function Sidebar({ doc, page, busy, onGo, onEdit, onInsert, onNote, onNam
     } else if (e.ctrlKey || e.metaKey) setSelected(selected.includes(i) ? selected.filter((x) => x !== i) : [...selected, i])
     else { setSelected([i]); onGo(i) }
   }
+
+  const track = (e: React.PointerEvent<HTMLLIElement>): void => {
+    const d = dragged.current
+    if (!d) return
+    if (!(e.buttons & 1)) return letGo(false)
+    if (!d.on && Math.hypot(e.clientX - d.x, e.clientY - d.y) < 6) return
+    d.x = e.clientX; d.y = e.clientY
+    const list = e.currentTarget.parentElement!
+    const look = (): void => { const li = document.elementFromPoint(d.x, d.y)?.closest<HTMLElement>('.thumbs li'); d.at = li ? Number(li.dataset.at) : null; setDrop(d.at) }
+    if (!d.on) {
+      d.on = moved.current = true
+      e.currentTarget.setPointerCapture(e.pointerId)
+      // Listenin ucuna gelince sayfalar kayar.
+      d.timer = window.setInterval(() => { const r = list.getBoundingClientRect(), by = d.y < r.top + 36 ? -14 : d.y > r.bottom - 36 ? 14 : 0; if (by) { list.scrollTop += by; look() } }, 30)
+    }
+    look()
+  }
+  const letGo = (put: boolean): void => {
+    const d = dragged.current
+    dragged.current = null
+    if (!d) return
+    clearInterval(d.timer)
+    setDrop(null)
+    if (put && d.on && d.at !== null && d.at !== d.from) onEdit({ type: 'move', from: d.from, to: d.at })
+  }
+  useEffect(() => () => clearInterval(dragged.current?.timer), [])
 
   return (
     <aside className="sidebar">
@@ -63,19 +91,12 @@ export function Sidebar({ doc, page, busy, onGo, onEdit, onInsert, onNote, onNam
             <Tool icon="down" label={`${what} arkaya al`} disabled={busy || target.length > 1 || target[0] + 1 >= count} onClick={() => shift(1)} />
             <Tool icon="trash" label={`${what} sil`} disabled={busy || target.length >= count} onClick={() => onEdit({ type: 'delete', pages: target })} />
           </div>
-          <ol className="thumbs" onDragLeave={() => setDrop(null)}>
+          <ol className={drop === null ? 'thumbs' : 'thumbs moving'}>
             {doc.info.pages.map((p, i) => (
-              <li key={i} className={drop === i ? 'drop' : ''} draggable={!busy}
-                onDragStart={(e) => { dragged.current = i; e.dataTransfer.effectAllowed = 'move' }}
-                onDragOver={(e) => { if (dragged.current !== null) { e.preventDefault(); setDrop(i) } }}
-                onDragEnd={() => { dragged.current = null; setDrop(null) }}
-                onDrop={(e) => {
-                  const from = dragged.current
-                  if (from === null) return
-                  e.preventDefault(); e.stopPropagation()
-                  setDrop(null)
-                  if (from !== i) onEdit({ type: 'move', from, to: i })
-                }}>
+              <li key={i} data-at={i} className={drop === i ? 'drop' : ''} onDragStart={(e) => e.preventDefault()}
+                onPointerDown={(e) => { moved.current = false; if (!e.button && !busy && e.pointerType !== 'touch') dragged.current = { from: i, x: e.clientX, y: e.clientY, at: null, on: false, timer: 0 } }}
+                onPointerMove={(e) => track(e)} onPointerUp={() => letGo(true)} onPointerCancel={() => letGo(false)}
+                onClickCapture={(e) => { if (moved.current) { moved.current = false; e.preventDefault(); e.stopPropagation() } }}>
                 <button className="thumb" aria-label={`Sayfa ${i + 1}`} aria-current={page === i} aria-pressed={selected.includes(i)}
                   onClick={(e) => pick(i, e)}>
                   <Thumb doc={doc} index={i} ratio={p.height / p.width} />

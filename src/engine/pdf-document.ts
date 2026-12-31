@@ -550,7 +550,7 @@ export class PdfDocument {
         time: ascii(bytes((p, l) => this.m.FPDFSignatureObj_GetTime(s, p, l))),
         docMdp: this.m.FPDFSignatureObj_GetDocMDPPermission(s)
       }
-    })
+    }).filter((s) => s.byteRange.length || s.contents.length) // imzalanmayı bekleyen boş kutular sayılmaz
   }
 
   fieldDetails(): Promise<FieldDetails> { return this.details ??= readDetails(this.save(false), this.password) }

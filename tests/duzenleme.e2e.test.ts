@@ -10,7 +10,7 @@ test('açılış, çizim, arama, metin seçimi ve sayfa işlemleri', async () =>
   await drawn(0)
   await page.locator('.slip').nth(1).waitFor()
   expect(await page.locator('.slip').count()).toBe(2)
-  expect(await page.locator('[data-page="0"] .text').innerText()).toContain('Birinci sayfa')
+  await expect.poll(() => page.locator('[data-page="0"] .text').innerText()).toContain('Birinci sayfa')
   await button('Bul').click()
   await page.getByLabel('Belgede ara', { exact: true }).fill('ucuncu')
   await page.keyboard.press('Enter')

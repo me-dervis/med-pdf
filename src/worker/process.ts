@@ -11,7 +11,7 @@ port.on('message', ({ data }: { data: { op: string; args: unknown[] } }) => { la
   try {
     const m = await (engine ??= loadPdfium(readFileSync(process.argv[2])))
     if (!Object.hasOwn(JOBS, data.op)) throw new Error(`Geçersiz iş: ${data.op}`)
-    const env = { m, progress: (text: string, percent: number) => port.postMessage({ progress: { text, percent } }) }
+    const env = { m, progress: (text: string, percent: number) => port.postMessage({ progress: { text, percent } }), reply: (reply: unknown) => port.postMessage({ reply }) }
     port.postMessage({ result: await (JOBS[data.op] as (...a: unknown[]) => unknown)(env, ...data.args) })
   } catch (e) {
     if (!(e instanceof TextError)) console.error(e)

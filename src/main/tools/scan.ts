@@ -2,59 +2,45 @@
 import { dialog } from 'electron'
 import { availableParallelism, freemem, totalmem } from 'node:os'
 import type { Edit } from '../../shared/types'
-import type { OcrPage } from '../../worker/ocr'
-import type { LiftPage, RawPage } from '../../worker/scan-edit'
-import { crewSize, remaining, runCrew, SLICE, WHOLE, type CrewResult, type Helper, type Machine } from '../crew'
+import { commonFont, DRAW, LAYER, liftPage, ocrPage, READ, wordCount, type Task } from '../../worker/okunan'
+import { crewSize, remaining, runCrew, type Answer, type CrewResult, type Helper, type Machine } from '../crew'
 import { scanPage } from '../scanner'
 import { Cancelled, helper, stoppable, tell } from '../worker-client'
 import type { Context, Handler } from './context'
 
 const machine = (): Machine => ({ platform: process.platform, cores: availableParallelism(), total: totalmem(), free: freemem() })
 
-/** Seçilen sayfaları birkaç süreçte okur. “Durdur”, bitmiş sayfaları atmaz. */
-async function each<T>(c: Context, pages: number[], title: string, [low, high]: [number, number], read: (h: Helper, page: number, at: number) => Promise<T>): Promise<CrewResult<T> & { stopped: boolean }> {
-  const { bytes, password } = c.doc.version
-  const big = bytes.length > WHOLE && pages.length > SLICE
-  const team = new Set<Helper>()
-  let stopped = false
-  const release = stoppable(() => { stopped = true; for (const h of team) h.fire() })
-  const hire = (): Helper => { const h = helper(); team.add(h); return h }
-  // Büyük belgeyi tek bir süreç tutar; okuyuculara yalnızca sıradaki sayfalar gider.
-  let holder: Helper | undefined
-  let line: Promise<unknown> = Promise.resolve()
-  const slice = (list: number[]): Promise<Uint8Array> => {
-    const next = line.then(async () => {
-      if (!holder || holder.dead) { holder = hire(); await holder.call('scanOpen', bytes, password) }
-      return holder.call<Uint8Array>('scanCut', list, password)
+type Result = CrewResult & { stopped: boolean }
+/** Okuma süreci: belge bir kez açılır, sayfalar birlikte okunur. “Durdur”, bitmiş sayfaları atmaz. */
+class Reading {
+  private h?: Helper
+  private solo = false
+  private stopped = false
+  private release = stoppable(() => { this.stopped = true; this.h?.fire() })
+  /** `bare`: notlar ve form kutuları okunmaz. */
+  constructor(private c: Context, private count: number, private bare: boolean) {}
+  async run(kind: number, tasks: Task[], title: string, [low, high]: [number, number]): Promise<Result> {
+    const by = new Map(tasks.map((t) => [t.page, t]))
+    const from = Date.now()
+    const tick = (n: number): void => tell(`${title}: ${n} / ${tasks.length} sayfa${remaining(n, tasks.length, Date.now() - from)}`, low + ((high - low) * n) / tasks.length)
+    tick(0)
+    const r = await runCrew([...by.keys()], {
+      open: (solo) => this.open(solo), run: (h, list) => h.call('scanRun', kind, list.map((p) => by.get(p))), tick, stopped: () => this.stopped
     })
-    line = next.catch(() => undefined)
-    return next
+    return { ...r, stopped: this.stopped }
   }
-  const whole = new WeakSet<Helper>()
-  const from = Date.now()
-  const tick = (n: number): void => tell(`${title}: ${n} / ${pages.length} sayfa${remaining(n, pages.length, Date.now() - from)}`, low + ((high - low) * n) / pages.length)
-  tick(0)
-  try {
-    const r = await runCrew<T>({
-      pages, size: crewSize(pages.length, bytes.length, machine()), batch: big ? SLICE : 1, hire, tick, read,
-      async load(h, list) {
-        if (whole.has(h)) return list
-        if (big) {
-          const part = await slice(list).catch(() => null)
-          if (part) { await h.call('scanOpen', part, ''); return list.map((_, i) => i) }
-          if (stopped) throw new Cancelled()
-        }
-        // Belge küçükse ya da sayfa kesilemiyorsa bütünü açılır.
-        await h.call('scanOpen', bytes, password)
-        whole.add(h)
-        return list
-      },
-      stopped: () => stopped
-    })
-    return { ...r, stopped }
-  } finally { release(); for (const h of team) h.fire() }
+  private async open(solo: boolean): Promise<Helper> {
+    if (this.h && !this.h.dead && this.solo === solo) return this.h
+    this.h?.fire()
+    const { bytes, password } = this.c.doc.version
+    const h = this.h = helper()
+    this.solo = solo
+    await h.call('scanOpen', bytes, password, this.c.str('langs'), this.bare, solo ? 1 : crewSize(this.count, bytes.length, machine()))
+    return h
+  }
+  close(): void { this.release(); this.h?.fire() }
 }
-const sorted = <T>(m: Map<number, T>): T[] => [...m].sort((a, b) => a[0] - b[0]).map((x) => x[1])
+const sorted = (m: Map<number, Answer>): Answer[] => [...m.values()].sort((a, b) => a.page - b.page)
 const problems = (failed: { page: number }[]): { page: number; text: string; state: 'bad' }[] => failed.map(({ page }) => ({ page, text: 'Bu sayfa okunamadı, olduğu gibi bırakıldı.', state: 'bad' }))
 /** Hiçbir sayfa bitmediyse neden bitmediği söylenir. */
 function none(r: { failed: { why: string }[]; stopped: boolean; done: Map<number, unknown> }): void {
@@ -70,9 +56,10 @@ export const scanTools: Record<string, Handler> = {
     if (c.on('skip')) pages = await c.work<number[]>('textless', bytes, password, pages)
     if (!pages.length) return { message: 'Bu sayfalarda seçilebilir yazı zaten var. Yine de istersen “Yazısı olan sayfaları atla” seçeneğini kapat' }
     if (!await c.allowed()) return null
-    const r = await each<OcrPage>(c, pages, 'Yazılar tanınıyor', [0, 98], async (h, page, at) => ({ ...await h.call<OcrPage>('scanOcr', at, c.str('langs'), c.on('deskew')), page }))
+    const reading = new Reading(c, pages.length, false)
+    const r = await reading.run(LAYER, pages.map((page) => ({ page, deskew: c.on('deskew') })), 'Yazılar tanınıyor', [0, 98]).finally(() => reading.close())
     none(r)
-    const done = sorted(r.done)
+    const done = sorted(r.done).map(ocrPage)
     const words = done.reduce((s, p) => s + p.words, 0)
     if (!words) return { message: 'Bu sayfalarda okunabilen bir yazı bulunamadı' }
     tell('Yazılar sayfalara ekleniyor', 100)
@@ -90,16 +77,23 @@ export const scanTools: Record<string, Handler> = {
     const pages = await c.work<number[]>('scannedPages', bytes, password, c.pages())
     if (!pages.length) return { message: 'Bu sayfaların yazıları zaten düzenlenebiliyor' }
     if (!await c.allowed()) return null
-    const r = await each<RawPage>(c, pages, 'Sayfalar okunuyor', [0, 90], async (h, page, at) => ({ ...await h.call<RawPage>('scanLift', at, c.str('langs')), page }))
-    none(r)
-    // Yazı tipi bütün belgeye bakılarak seçilir; bu yüzden sayfalar ikinci bir adımda hazırlanır.
-    const read = new Map([...r.done].filter(([, p]) => p.raw.length))
-    if (!read.size) return { message: 'Bu sayfalarda okunabilen bir yazı bulunamadı' }
-    const font = await c.work<string>('commonFont', [...read.values()].map((p) => ({ votes: p.votes, raw: { length: p.raw.length } })))
-    const d = await each<LiftPage>(c, [...read.keys()].sort((a, b) => a - b), 'Sayfalar hazırlanıyor', [90, 98], async (h, page, at) => ({ ...await h.call<LiftPage>('scanDraw', { ...read.get(page)!, page: at }, font), page }))
-    none(d)
-    const full = sorted(d.done).filter((p) => p.words.length)
-    if (!full.length) return { message: 'Bu sayfalarda okunabilen bir yazı bulunamadı' }
+    const empty = { message: 'Bu sayfalarda okunabilen bir yazı bulunamadı' }
+    let reading = new Reading(c, pages.length, true)
+    let [r, d]: Result[] = []
+    try {
+      r = await reading.run(READ, pages.map((page) => ({ page })), 'Sayfalar okunuyor', [0, 90])
+      none(r)
+      // Yazı tipi bütün belgeye bakılarak seçilir; bu yüzden sayfalar ikinci bir adımda hazırlanır.
+      const read = sorted(r.done).filter((p) => wordCount(p.data))
+      if (!read.length) return empty
+      const font = commonFont(read.map((p) => p.data))
+      // Okuma durdurulduysa biten sayfalar yeni bir süreçte hazırlanır.
+      if (r.stopped) { reading.close(); reading = new Reading(c, read.length, true) }
+      d = await reading.run(DRAW, read.map((p) => ({ page: p.page, raw: p.data, font })), 'Sayfalar hazırlanıyor', [90, 98])
+      none(d)
+    } finally { reading.close() }
+    const full = sorted(d.done).map(liftPage).filter((p) => p.words.length)
+    if (!full.length) return empty
     tell(full.length > 200 ? 'Yazılar sayfalara yerleştiriliyor. Uzun belgede birkaç dakika sürebilir' : 'Yazılar sayfalara yerleştiriliyor', 100)
     const list = full.map((p): Edit => ({ type: 'lift', page: p.page, dpi: p.dpi, words: p.words, picture: p.picture, rules: p.rules }))
     const lines = [...problems([...r.failed, ...d.failed]), ...full.filter((p) => p.confidence < 88 || p.skipped > 8).map((p) => ({ page: p.page, text: `Yazı tanıma güveni yüzde ${Math.round(p.confidence)}.${p.skipped ? ` Okunamayan ${p.skipped} parça görüntü olarak bırakıldı.` : ''}`, state: 'bad' as const }))]

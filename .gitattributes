@@ -1,0 +1,7 @@
+* text=auto eol=lf
+*.patch -text
+*.png binary
+*.p12 binary
+*.crl binary
+*.log binary
+*.bmp binary

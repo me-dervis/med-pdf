@@ -1,4 +1,5 @@
 import { useCallback, useContext, useEffect, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState, type Ref } from 'react'
+import { flushSync } from 'react-dom'
 import { draw, onScreen } from './draw'
 import type { Bitmap, DocState, Layout, PageLink, Rect, SearchHit, TextRun, Zoom } from '../shared/types'
 import { applyProof, type Proof } from '../shared/proof'
@@ -121,7 +122,9 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
 
   useLayoutEffect(() => {
     const el = box.current!
-    const ro = new ResizeObserver(() => setSize({ w: el.clientWidth, h: el.clientHeight }))
+    const measure = (): void => setSize({ w: el.clientWidth, h: el.clientHeight })
+    measure() // bildirim yavaş bilgisayarda saniyelerce gecikebilir
+    const ro = new ResizeObserver(measure)
     ro.observe(el)
     return () => ro.disconnect()
   }, [])
@@ -133,11 +136,24 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
   const shape = `${layout} ${present} ${turn}`
   /** Düzen değişince aynı sayfada kalmak için: en son kaydırılan yerdeki sayfa. */
   const anchor = useRef(initialPlace?.page ?? initialPage)
+  /** Belge açılırken pencere daha yerleşiyor olabilir; kullanıcı dokunana ya da süre dolana dek istenen yer korunur. */
+  const landing = useRef(true)
+  /** Kaydırıldıkça dışarıda değişen yer değil, açılıştaki yer istenir. */
+  const wanted = useRef(initialPlace).current
+  const landingTop = (): number => !present && wanted && spots[wanted.page] ? spots[wanted.page].top + wanted.y * k : initialPage ? topOf(initialPage) : 0
+  useEffect(() => {
+    const el = box.current!
+    const land = (): void => { landing.current = false }
+    const t = setTimeout(land, 1500)
+    for (const e of ['wheel', 'pointerdown', 'touchstart'] as const) el.addEventListener(e, land, { passive: true })
+    window.addEventListener('keydown', land, true)
+    return () => { clearTimeout(t); for (const e of ['wheel', 'pointerdown', 'touchstart'] as const) el.removeEventListener(e, land); window.removeEventListener('keydown', land, true) }
+  }, [])
   useLayoutEffect(() => {
     if (!size.w) return
     const el = box.current!
     const prev = last.current
-    if (!prev.k) el.scrollTop = !present && initialPlace && spots[initialPlace.page] ? spots[initialPlace.page].top + initialPlace.y * k : initialPage ? topOf(initialPage) : 0
+    if (!prev.k || landing.current && prev.shape === shape) el.scrollTop = landingTop()
     else if (prev.shape !== shape || mode === 'page') el.scrollTop = topOf(anchor.current)
     else if (prev.k !== k) {
       // Belge kısalınca tarayıcı kaydırmayı çoktan kısmış olur; önceki yer durumdan okunur.
@@ -148,6 +164,7 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
     }
     const t = target.current
     if (t && spots[t.page]) {
+      landing.current = false
       target.current = null
       el.scrollTop = spots[t.page].top + (t.r.y + t.r.h / 2) * k - size.h / 2
       const left = el.querySelector<HTMLElement>(`[data-page="${t.page}"]`)
@@ -170,13 +187,17 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
   const pageAt = (y: number): number => { const row = rows[at(y + size.h / 3)]; return row.includes(asked) ? asked : row[0] }
   const placeAt = (y: number): Place => { const p = pageAt(y); return { page: p, y: (y - spots[p].top) / k } }
   const page = pageAt(top)
-  useEffect(() => onPage(page), [page])
+  // Boyut bilinmeden hesaplanan sayfa yanlıştır; kaldığı yerin üstüne yazılmasın.
+  useEffect(() => onPage(size.w ? page : anchor.current), [page, !size.w])
 
+  /** Yer hemen bilinir; kaydırma olayı gelmeden boyut değişirse eski yere dönülmez. */
+  const to = (y: number): void => { const el = box.current; if (el) { el.scrollTo({ top: y }); setTop(el.scrollTop) } }
   useImperativeHandle(ref, () => ({
     goTo: (p, y) => {
+      landing.current = false
       setAsked(p)
       anchor.current = p
-      box.current?.scrollTo({ top: y === undefined || present ? topOf(p) : spots[p].top + y * k - size.h / 3 })
+      to(y === undefined || present ? topOf(p) : spots[p].top + y * k - size.h / 3)
     },
     place: () => placeAt(box.current?.scrollTop ?? 0),
     zoomTo: (p, r) => {
@@ -185,9 +206,10 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
     },
     restore: ({ page: p, y }) => {
       if (!spots[p]) return
+      landing.current = false
       setAsked(p)
       anchor.current = p
-      box.current?.scrollTo({ top: present ? topOf(p) : spots[p].top + y * k })
+      to(present ? topOf(p) : spots[p].top + y * k)
     }
   }))
 
@@ -214,7 +236,12 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
       }}
       onPointerMove={(e) => { if (pan.current) e.currentTarget.scrollTo(pan.current.x - e.clientX, pan.current.y - e.clientY) }}
       onPointerUp={() => { pan.current = null }} onPointerCancel={() => { pan.current = null }} tabIndex={0} aria-label="Belge sayfaları"
-      onScroll={(e) => { const y = e.currentTarget.scrollTop; setTop(y); anchor.current = pageAt(y); if (!present) onScroll(placeAt(y)) }}>
+      onScroll={(e) => {
+        const el = e.currentTarget
+        if (landing.current && last.current.k) { const want = Math.min(landingTop(), el.scrollHeight - el.clientHeight); if (Math.abs(el.scrollTop - want) > 2) el.scrollTop = want }
+        const y = el.scrollTop
+        setTop(y); anchor.current = pageAt(y); if (!present) onScroll(placeAt(y))
+      }}>
       <div className="stack" style={{ height: total, minWidth: widest * k * (paired ? 2 : 1) + (paired ? SPINE : 0) + side * 2 }}>
         {size.w > 0 && pages.slice(first, lastVisible + 1).map((p, i) => {
           const n = first + i
@@ -397,7 +424,7 @@ function Placement({ exact, point: tap, k, width, height, onPlace }: { exact: bo
     <div className="placement" role="button" tabIndex={0} aria-label={tap ? 'Sayfada bir yere tıkla' : exact ? 'Alanı sürükleyerek çiz' : 'İmzayı bu sayfanın sağ altına yerleştir'}
       aria-description="Klavyeyle: Enter ya da oklarla başla, oklarla taşı, Shift ve oklarla boyutlandır, Enter ile onayla." onKeyDown={onKey}
       onPointerDown={(e) => { e.currentTarget.setPointerCapture(e.pointerId); const p = point(e); setKeyed(null); setFrom(p); setTo(p) }}
-      onPointerMove={(e) => { if (from) setTo(point(e)) }}
+      onPointerMove={(e) => { if (from) flushSync(() => setTo(point(e))) }}
       onPointerCancel={() => setFrom(null)}
       onPointerUp={() => {
         if (!box) return
@@ -441,7 +468,7 @@ function Run({ run, k }: { run: TextRun; k: number }) {
   }, [run, k, words])
   return (
     <span ref={el} style={{ left: run.x * k, top: run.y * k, fontSize: size, lineHeight: 1 }}>
-      {words ? words.map(({ word, spare }, i) => <i key={i} style={{ letterSpacing: spare / word.length }}>{word}</i>) : run.text}{' '}
+      {words ? words.map(({ word, spare }, i) => <i key={i} style={{ letterSpacing: spare / word.length }}>{word}</i>) : <bdi>{run.text}</bdi>}{' '}
     </span>
   )
 }

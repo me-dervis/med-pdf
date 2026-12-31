@@ -1,5 +1,6 @@
 import { utilityProcess } from 'electron'
 import { join } from 'node:path'
+import { Motor } from '../shared/motor'
 import type { Card } from '../shared/types'
 
 /** Kullanıcının tanıttığı sertifikalar (DER); her imza denetimine eklenir. */
@@ -8,7 +9,8 @@ export const trust: { certs: Uint8Array[] } = { certs: [] }
 /** Her iş için yeni bir imza süreci açar ve iş bitince kapatır. */
 export function runSigner<T>(op: string, args: unknown[] = [], timeout = 30_000): Promise<T> {
   return new Promise<T>((resolve, reject) => {
-    const child = utilityProcess.fork(join(import.meta.dirname, 'signer.js'), [], { serviceName: 'MED-PDF imza', stdio: 'inherit' })
+    const rust = process.env.MEDPDF_MOTOR?.split('|')
+    const child = rust ? new Motor(rust[0], ['imza']) : utilityProcess.fork(join(import.meta.dirname, 'signer.js'), [], { serviceName: 'MED-PDF imza', stdio: 'inherit' })
     let done = false
     const finish = (fn: () => void): void => { if (done) return; done = true; clearTimeout(timer); child.kill(); fn() }
     const timer = setTimeout(() => finish(() => reject(new Error('İmza işlemi yanıt vermedi. Kartı çıkarıp yeniden tak.'))), timeout)

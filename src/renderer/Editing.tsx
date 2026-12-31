@@ -51,6 +51,9 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
   const [data, setData] = useState<{ revision: number; page: EditPage; failed?: string } | null>(null)
   const [draft, setDraft] = useState<{ x: number; y: number } | null>(null)
   const caret = useRef<{ x: number; y: number } | null>(null)
+  /** Yeni eklenen yazının yeri; kutusu gelince en üste konur, Esc ile bitirildiyse seçilir. */
+  const added = useRef<{ x: number; y: number; select: boolean } | null>(null)
+  const [newest, setNewest] = useState('')
   const [drag, setDrag] = useState<Rect | null>(null)
   const [grown, setGrown] = useState<{ w: number; h: number } | null>(null)
   const start = useRef<{ x: number; y: number; how: string; rect: Rect } | null>(null)
@@ -68,11 +71,24 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
         const near = page.blocks.filter((b) => b.kind === s.picked!.block.kind).map((b) => ({ b, d: Math.hypot(middle(b.rect)[0] - x, middle(b.rect)[1] - y) })).sort((a, b) => a.d - b.d)[0]
         s.pick(near && near.d < 60 && s.picked.block.kind === 'image' ? { page: index, block: near.b } : null)
       }
+      const a = added.current
+      if (a) {
+        added.current = null
+        const old = new Set(data?.page.blocks.map((b) => b.guard))
+        const far = ({ rect: r }: EditBlock): number => Math.hypot(Math.max(r.x - a.x, 0, a.x - r.x - r.w), Math.max(r.y - a.y, 0, a.y - r.y - r.h))
+        const b = page.blocks.filter((b) => b.kind === 'text' && !old.has(b.guard)).sort((x, y) => far(x) - far(y))[0]
+        if (b) { setNewest(b.guard); if (a.select && !s.picked) { caret.current = null; s.pick({ page: index, block: b }) } }
+      }
       setDrag(null)
     }, (e: Error) => { if (live) setData({ revision: doc.revision, page: { blocks: [], scanned: false, families: [] }, failed: e.message }) })
     return () => { live = false }
   }, [doc.id, doc.revision, index])
   const ready = !!data && data.revision === doc.revision && painted === doc.revision
+  /** Üst üste binen kutularda küçük olan üstte durur ki büyüğün altında kalıp tıklanamaz olmasın. */
+  const rank = useMemo(() => {
+    const area = (b: EditBlock): number => b.guard === newest ? 0 : b.rect.w * b.rect.h
+    return new Map([...data?.page.blocks ?? []].sort((a, b) => area(b) - area(a)).map((b, i) => [b.index, i]))
+  }, [data, newest])
   const mine = s.picked?.page === index ? s.picked.block : null
 
   const change = async (b: EditBlock, c: BlockChange): Promise<boolean> => s.send({ type: 'block', page: index, block: b.index, guard: b.guard, change: c })
@@ -137,13 +153,13 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
       const p = at(e)
       if (s.adding) { e.preventDefault(); s.setAdding(false); s.pick(null); setDraft({ x: p.x, y: p.y - FRESH.size * 0.6 }) } else s.pick(null)
     }}>
-      {data?.page.blocks.map((b) => mine?.guard === b.guard && mine.index === b.index ? null : (
+      <div className="edit-boxes">{data?.page.blocks.map((b) => mine?.guard === b.guard && mine.index === b.index ? null : (
         <button key={`${b.index} ${b.guard}`} type="button" className={`edit-box ${b.kind}`} aria-label={label(b)} tabIndex={s.adding ? -1 : 0}
-          style={{ left: b.rect.x * k - 3, top: b.rect.y * k - 2, width: b.rect.w * k + 6, height: b.rect.h * k + 4 }}
+          style={{ left: b.rect.x * k - 3, top: b.rect.y * k - 2, width: b.rect.w * k + 6, height: b.rect.h * k + 4, zIndex: rank.get(b.index) }}
           onPointerDown={(e) => { if (b.kind === 'image' && !s.adding) { s.pick({ page: index, block: b }); grab(e, 'move', b.rect) } }}
           onPointerMove={(e) => { if (start.current && b.kind === 'image') setDrag(moved(e)) }} onPointerUp={(e) => { if (start.current) drop(e, b) }}
           onClick={(e) => { if (s.adding) { const p = at(e as unknown as React.PointerEvent); s.setAdding(false); s.pick(null); setDraft({ x: p.x, y: p.y - FRESH.size * 0.6 }); return } caret.current = e.detail ? { x: e.clientX, y: e.clientY } : null; if (b.kind === 'text') s.pick({ page: index, block: b }) }} />
-      ))}
+      ))}</div>
       {mine && (mine.kind === 'image' || mine.angle !== 0
         ? <div className="edit-image" role="group" tabIndex={0} ref={(el) => { if (el && !el.contains(document.activeElement)) el.focus({ preventScroll: true }) }} aria-label={`${label(mine)}. Oklarla taşı, Delete ile sil`} onKeyDown={(e) => {
           const d = ({ ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] } as Record<string, [number, number]>)[e.key]
@@ -156,7 +172,13 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
       {draft && <TextBox key={`yeni ${draft.x} ${draft.y}`} fresh block={{ index: -1, guard: '', kind: 'text', angle: 0, align: 'left', pitch: FRESH.size * 1.2, fonts: [], nested: false,
         rect: { x: draft.x, y: draft.y, w: Math.max(60, width / k - draft.x - 24), h: FRESH.size * 1.2 }, lines: [{ runs: [{ text: '', style: FRESH }], rect: { x: draft.x, y: draft.y, w: 0, h: FRESH.size }, base: draft.y + FRESH.size * 0.95, soft: false }] }}
       k={k} canvas={canvas} caret={null} pageWidth={width / k} onDone={() => setDraft(null)}
-      onSend={async (lines, align) => !lines || s.send({ type: 'addText', page: index, x: draft.x, y: draft.y, width: Math.max(60, width / k - draft.x - 24), lines: lines.map((l) => l.runs), align })} />}
+      onSend={async (lines, align, _, escaped) => {
+        if (!lines) return true
+        added.current = { x: draft.x, y: draft.y, select: escaped }
+        const ok = await s.send({ type: 'addText', page: index, x: draft.x, y: draft.y, width: Math.max(60, width / k - draft.x - 24), lines: lines.map((l) => l.runs), align })
+        if (!ok) added.current = null
+        return ok
+      }} />}
       {data?.page.scanned && ready && <ScanBar busy={s.scanning} onOne={() => s.onScan(index, false)} onAll={() => s.onScan(index, true)} many={doc.info.pages.length > 1} style={{ maxWidth: Math.max(240, width - 24) }} />}
       {ready && !data.page.blocks.length && !data.page.scanned && !draft && height > 60 && <p className="edit-empty">{data.failed ? `Bu sayfanın yazıları okunamadı. ${data.failed}` : 'Bu sayfada düzenlenebilen yazı ya da resim yok. Soldaki Metin ya da Resim ile ekleyebilirsin.'}</p>}
     </div>
@@ -226,7 +248,7 @@ interface Spot { para: number; at: number }
 function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend, onDone }: {
   onSize?(s: { w: number; h: number } | null): void
   block: EditBlock; k: number; canvas: React.RefObject<HTMLCanvasElement | null>; caret: { x: number; y: number } | null; pageWidth: number; fresh: boolean
-  onSend(lines: ReturnType<typeof outLines> | null, align: Align, spread: number): Promise<boolean>; onDone(): void
+  onSend(lines: ReturnType<typeof outLines> | null, align: Align, spread: number, escaped: boolean): Promise<boolean>; onDone(): void
 }) {
   const s = useContext(EditContext)!
   const el = useRef<HTMLDivElement>(null)
@@ -357,7 +379,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
     drawModel(); select(to.a, to.z); tell()
   }
   const changed = (): boolean => JSON.stringify(outLines(b, model.current).map((l) => l.same)) !== JSON.stringify(b.lines.map(() => true)) || shaped.current.align !== b.align || shaped.current.spread !== 1
-  const commit = async (): Promise<boolean> => {
+  const commit = async (escaped = false): Promise<boolean> => {
     if (busy.current) return false
     const m = model.current
     const empty = !plainText(m).trim()
@@ -365,7 +387,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
     busy.current = true
     el.current?.setAttribute('contenteditable', 'false')
     const { align, spread } = shaped.current
-    const ok = await onSend(empty ? null : outLines(b, m), align, spread)
+    const ok = await onSend(empty ? null : outLines(b, m), align, spread, escaped)
     busy.current = false
     if (ok) { finish(); return true }
     el.current?.setAttribute('contenteditable', 'true')
@@ -405,7 +427,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
       align: (align) => { shaped.current = { ...shaped.current, align }; setShape(shaped.current); tell() },
       spread: (spread) => { shaped.current = { ...shaped.current, spread }; setShape(shaped.current); drawModel(); tell() },
       commit: () => live.current.commit(),
-      remove: () => { if (fresh) finish(); else void onSend(null, 'left', 1).then((ok) => { if (ok) finish() }) }
+      remove: () => { if (fresh) finish(); else void onSend(null, 'left', 1, false).then((ok) => { if (ok) finish() }) }
     }
     api.current = writer
     s.writer.current = writer
@@ -423,7 +445,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
         ...(fresh ? { maxWidth: wide, minWidth: 24, whiteSpace: 'pre-wrap' } : single && shape.align === 'left' ? { minWidth: wide, maxWidth: Math.max(wide, (b.room ?? pageWidth - b.rect.x - 8) * k), whiteSpace: 'pre-wrap', width: 'max-content' } : { width: wide, whiteSpace: 'pre-wrap' }) }}
       onKeyDown={(e) => {
         const letter = e.key.toLowerCase()
-        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); void commit() }
+        if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); void commit(true) }
         else if ((e.ctrlKey || e.metaKey) && !e.altKey) {
           if (letter === 'z') { e.preventDefault(); travel(e.shiftKey ? 1 : -1) }
           else if (letter === 'y') { e.preventDefault(); travel(1) }

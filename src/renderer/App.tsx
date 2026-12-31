@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react'
 import type { Attachment, DocState, Edit, Layout, OpenResult, RecentFile, Rect, RecoveryItem, SearchHit, Settings, SignatureReport, SignRequest, UpdateState, Zoom } from '../shared/types'
 import { GuidePanel, LayerPanel, MeasureBar, MediaPanel, NO_PROOF, NO_TECH, ProofPanel, RulerButton, TechContext, type Tech } from './Technical'
 import { Home, type HomeView } from './Home'
@@ -117,6 +117,8 @@ export function App() {
   const queue = useRef<Promise<void>>(Promise.resolve())
   const shifting = useRef(0)
   const told = useRef(new Set<string>())
+  /** Üzerinde araç çalışan belgeler. */
+  const working = useRef(new Set<string>())
   const shiftedAt = useRef(new Map<string, number>())
   const put = useCallback((d: DocState) => {
     states.current.set(d.id, d)
@@ -145,7 +147,7 @@ export function App() {
       setRecent(s.recent)
       setRecovery(s.recovery)
       setUpdate(s.update)
-      accept(s.docs.map((d) => ({ status: 'ok' as const, doc: d })))
+      accept(s.docs)
       if (s.paths.length) accept(await api.openPaths(s.paths))
     })
     const off = [api.onUpdate(setUpdate), api.onRecent(setRecent), api.onOpenPaths((p) => void run(async () => accept(await api.openPaths(p))))]
@@ -244,6 +246,8 @@ export function App() {
   }, false)
   const close = (id: string): Promise<void> => run(async () => {
     await queue.current
+    // Araç, üzerinde çalıştığı belge kapanırsa yarıda kalır ve penceresi kilitlenir.
+    if (working.current.has(id)) { document.querySelector<HTMLElement>('.tool-form .actions button')?.focus(); say('Bu belgede bir iş sürüyor. Bitince ya da durdurunca kapatabilirsin.', true); return }
     if (id === active) await api.savePage(id, page)
     if (!await api.close(id)) return
     states.current.delete(id)
@@ -252,6 +256,8 @@ export function App() {
     const i = docs.findIndex((d) => d.id === id)
     const rest = docs.filter((d) => d.id !== id)
     setDocs(rest)
+    // Kapanan belge için açılmış araç penceresi başka belgeye uygulanmasın.
+    if (active === id) setTooling((t) => t?.step === 'form' && t.tool.free ? t : null)
     if (active === id) setActive(rest[Math.min(i, rest.length - 1)]?.id ?? null)
   })
   const toggleBar = (): void => { localStorage.setItem(BAR, bar ? 'gizli' : 'acik'); setBar(!bar); setMarking({ ...marking, tool: null }) }
@@ -295,13 +301,14 @@ export function App() {
   }
   /** Araç, belgenin bekleyen değişiklikleri bitince çalışır. Hata metni pencerede gösterilmek üzere döner. */
   const useTool = async (tool: ToolSpec, values: Values, at: number, rect?: Rect): Promise<string | null> => {
+    if (doc) working.current.add(doc.id)
     await queue.current
     setBusy(true)
     try {
       const r = await api.tool(tool.id, doc?.id ?? null, { values, page: at, rect })
       if (r) { setTooling(null); accepted(r) }
       return null
-    } catch (e) { return (e as Error).message } finally { setBusy(false) }
+    } catch (e) { return (e as Error).message } finally { setBusy(false); if (doc) working.current.delete(doc.id) }
   }
   const startTool = async (tool: ToolSpec, start: Values = {}, at = page): Promise<void> => {
     settle()
@@ -434,7 +441,10 @@ export function App() {
   const latest = useRef(now)
   latest.current = now
   // Tam ekranda pencere açan komutlar çalışmaz.
-  useEffect(() => api.onCommand((c) => { if (latest.current.mode !== 'present' || ['present', 'leavePresent', 'save'].includes(c)) latest.current.commands[c]?.() }), [])
+  useEffect(() => api.onCommand((c) => {
+    if ((c === 'undo' || c === 'redo') && document.activeElement?.matches('input:not([type=checkbox], [type=radio]), textarea, [contenteditable=true]')) return void document.execCommand(c)
+    if (latest.current.mode !== 'present' || ['present', 'leavePresent', 'save'].includes(c)) latest.current.commands[c]?.()
+  }), [])
   useEffect(() => {
     const key = (e: KeyboardEvent): void => {
       const typing = (e.target as HTMLElement).matches?.('input:not([type=checkbox], [type=radio]), textarea, [contenteditable=true]')
@@ -451,6 +461,8 @@ export function App() {
       if (e.key === 'Escape' && mode === 'read' && !typing) does('read')
       if (e.key === 'F11') does('present')
       if (e.altKey && !typing && (e.key === 'ArrowLeft' || e.key === 'ArrowRight')) does(e.key === 'ArrowLeft' ? 'back' : 'forward')
+      // Mac'te yazı alanının geri alması menüden gelir; menü belgeninkine ayrıldığı için burada yapılır.
+      if (typing && e.metaKey && !e.altKey && e.key.toLowerCase() === 'z') { e.preventDefault(); document.execCommand(e.shiftKey ? 'redo' : 'undo'); return }
       if (!(e.ctrlKey || e.metaKey) || e.altKey || typing) return
       const letter = e.key.toLowerCase()
       if (letter === 'z') does(e.shiftKey ? 'redo' : 'undo')
@@ -520,21 +532,12 @@ export function App() {
         <AppMenu list={menu} />
         <span className="brand">MED-PDF</span>
         <button className={doc ? 'home-tab' : 'home-tab on'} aria-current={!doc} aria-label="Başlangıç" title="Başlangıç" onClick={() => setActive(null)}><Icon name="home" /><span>Başlangıç</span></button>
-        <nav className="tabs" aria-label="Açık belgeler">
-          {docs.map((d) => (
-            <div key={d.id} className={d.id === active ? 'tab on' : 'tab'}>
-              <button className="tab-name" aria-current={d.id === active} title={d.path ?? d.name} onClick={() => setActive(d.id)}>
-                {d.dirty && <b aria-label="kaydedilmedi" />}{d.name}
-              </button>
-              <button className="tab-close" aria-label={`${d.name} belgesini kapat`} onClick={() => void close(d.id)}><Icon name="close" /></button>
-            </div>
-          ))}
-        </nav>
+        <Tabs docs={docs} active={active} onPick={setActive} onClose={(id) => void close(id)} />
         <button className="update-button theme-button" title="Temayı değiştir" aria-label={`Tema: ${THEME_NAMES[theme]}. Değiştir`} onClick={nextTheme}>
           <Icon name={theme} />{THEME_NAMES[theme]}
         </button>
-        <button className={update.phase === 'ready' ? 'update-button ready' : 'update-button'} onClick={() => setShowUpdate(true)}>
-          <Icon name="update" />{update.phase === 'ready' ? `${update.version} hazır` : update.phase === 'downloading' ? `Yüzde ${update.percent}` : 'Güncelleme'}
+        <button className={update.phase === 'ready' || update.phase === 'available' ? 'update-button ready' : update.phase === 'downloading' ? 'update-button' : 'update-button calm'} title="Sürüm ve güncelleme" onClick={() => setShowUpdate(true)}>
+          <Icon name="update" />{update.phase === 'ready' ? `${update.version} hazır` : update.phase === 'available' ? `${update.version} çıktı` : update.phase === 'downloading' ? `Yüzde ${update.percent}` : 'Güncelleme'}
         </button>
       </header>}
 
@@ -681,8 +684,29 @@ export function App() {
       <PaperFilter settings={settings} />
       {showUpdate && <UpdateDialog state={update} version={env.version} automatic={settings?.autoUpdate ?? true} onClose={() => setShowUpdate(false)}
         onCheck={() => void run(async () => setUpdate(await api.checkUpdate()))}
-        onInstall={() => void run(async () => { await api.installUpdate() })} />}
+        onInstall={() => void run(async () => { await api.installUpdate() })} onPage={() => void run(async () => { await api.updatePage() })} />}
     </div>
+  )
+}
+
+/** Sekmeler sığmayınca yana kayar; etkin sekme her zaman görünür. */
+function Tabs({ docs, active, onPick, onClose }: { docs: DocState[]; active: string | null; onPick(id: string): void; onClose(id: string): void }) {
+  const nav = useRef<HTMLElement>(null)
+  // Yeni tarayıcıda scrollIntoView bir söz döndürür; etkiden dışarı verilmez.
+  const show = (): void => { void nav.current?.querySelector('.tab.on')?.scrollIntoView({ block: 'nearest', inline: 'nearest' }) }
+  useLayoutEffect(show, [active, docs.length])
+  useEffect(() => { const ro = new ResizeObserver(show); ro.observe(nav.current!); return () => ro.disconnect() }, [])
+  return (
+    <nav ref={nav} className="tabs" aria-label="Açık belgeler" onWheel={(e) => { e.currentTarget.scrollLeft += e.deltaY }}>
+      {docs.map((d) => (
+        <div key={d.id} className={d.id === active ? 'tab on' : 'tab'}>
+          <button className="tab-name" aria-current={d.id === active} title={d.path ?? d.name} onClick={() => onPick(d.id)}>
+            {d.dirty && <b aria-label="kaydedilmedi" />}{d.name}
+          </button>
+          <button className="tab-close" aria-label={`${d.name} belgesini kapat`} onClick={() => onClose(d.id)}><Icon name="close" /></button>
+        </div>
+      ))}
+    </nav>
   )
 }
 

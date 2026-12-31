@@ -1,18 +1,17 @@
 {
   "name": "med-pdf",
   "productName": "MED-PDF",
-  "version": "0.21.6",
-  "description": "Açık kaynak, çökmeye dayanıklı PDF uygulaması",
+  "version": "0.21.7",
+  "description": "Çökmeye dayanıklı PDF uygulaması",
   "license": "MIT",
   "main": "out/main/index.js",
   "type": "module",
   "private": true,
   "scripts": {
-    "dev": "electron-vite dev",
     "build": "electron-vite build",
     "typecheck": "tsc --noEmit",
     "test": "vitest run",
-    "dist": "electron-vite build && electron-builder --config electron-builder.config.cjs --publish never"
+    "dist": "node uyg/betik/paket.mjs"
   },
   "dependencies": {
     "@cantoo/fontkit": "^2.0.12",

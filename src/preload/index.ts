@@ -14,7 +14,7 @@ function on<T>(channel: string, fn: (v: T) => void): () => void {
   ipcRenderer.on(channel, h)
   return () => { ipcRenderer.removeListener(channel, h) }
 }
-export interface Startup { version: string; platform: string; docs: DocState[]; paths: string[]; recovery: RecoveryItem[]; update: UpdateState; settings: Settings; recent: RecentFile[] }
+export interface Startup { version: string; platform: string; docs: OpenResult[]; paths: string[]; recovery: RecoveryItem[]; update: UpdateState; settings: Settings; recent: RecentFile[] }
 
 const api = {
   ready: () => call<Startup>('ready'),
@@ -71,6 +71,7 @@ const api = {
   removeTrusted: (id: string) => call<TrustedCert[]>('trust:remove', id),
   checkUpdate: () => call<UpdateState>('update:check'),
   installUpdate: () => call<boolean>('update:install'),
+  updatePage: () => call<boolean>('update:page'),
   onUpdate: (fn: (s: UpdateState) => void) => on('update:state', fn),
   onCommand: (fn: (c: string) => void) => on('command', fn),
   onOpenPaths: (fn: (p: string[]) => void) => on('open-paths', fn)

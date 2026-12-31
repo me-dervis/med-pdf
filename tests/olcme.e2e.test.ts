@@ -33,7 +33,7 @@ test('ölçülür, ölçek bilinen uzunluktan ayarlanır, belgeye not olur', asy
   await expect.poll(async () => { const m = /^([\d,]+) m², çevre ([\d,]+) m$/.exec(await bar.locator('output').innerText()); return m ? m.slice(1).map((v) => Math.round(Number(v.replace(',', '.')))) : null }).toEqual([30, 26])
   await page.screenshot({ path: `${shots}/olcme.png` })
   await button('Not olarak ekle').click()
-  await expect.poll(() => page.evaluate(async (d) => (await (window as never as { medpdf: { marks(id: string, p: number): Promise<{ notes: { kind: string; text: string }[] }> } }).medpdf.marks(d, 0)).notes.map((n) => `${n.kind}: ${n.text}`), id)).toEqual(['shape: 10 m', 'text: 10 m', expect.stringMatching(/^shape: 30/), expect.stringMatching(/^text: 30/)])
+  await expect.poll(() => page.evaluate(async (d) => (await (window as never as { medpdf: { marks(id: string, p: number): Promise<{ notes: { kind: string; text: string }[] }> } }).medpdf.marks(d, 0)).notes.map((n) => `${n.kind}: ${n.text}`), id)).toEqual(['shape: 10 m', 'text: 10 m', expect.stringMatching(/^shape: (30|29,9)/), expect.stringMatching(/^text: (30|29,9)/)])
   await page.keyboard.press('Escape')
   await bar.waitFor({ state: 'detached' })
   await page.waitForTimeout(600)

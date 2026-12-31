@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { PDFDocument, PDFName } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { answers, app, button, drawn, file, launch, page, shots } from './harness'
+import { answers, host, button, drawn, file, launch, page, shots } from './harness'
 
 const kinds = async (f: string): Promise<string[]> => {
   const p = (await PDFDocument.load(await readFile(f))).getPage(0)
@@ -20,15 +20,16 @@ test('notlar: vurgu, çizim, yapışkan not, metin, damga; düzenle, taşı, sil
   await expect.poll(() => notes().count(), { timeout: 5000 }).toBe(0) // araç açıkken notlar tıklanmaz
   await button('Serbest çizim').click()
   await page.locator('.flyout').waitFor()
-  for (const [x, y] of [[0.3, 0.2], [0.3, 0.22]]) {
-    await page.mouse.move(...await at(x, y)); await page.mouse.down(); await page.mouse.move(...await at(x + 0.2, y + 0.03), { steps: 5 }); await page.mouse.up()
-  }
+  // İki çizgi bir saniye içinde art arda çizilirse tek not olur; yerler önceden bulunur ki yavaş makinede ara açılmasın.
+  const lines = await Promise.all([0.2, 0.22].map((y) => Promise.all([at(0.3, y), at(0.5, y + 0.03)])))
+  for (const [a, b] of lines) { await page.mouse.move(...a); await page.mouse.down(); await page.mouse.move(...b, { steps: 2 }); await page.mouse.up() }
   await button('Yapışkan not').click()
   await page.mouse.click(...await at(0.7, 0.2))
   await page.getByLabel('Not yazısı').fill('Şu ölçüyü İğdır’a sor')
   await button('Ekle', true).click()
   await page.getByLabel('Not yazısı').waitFor({ state: 'detached' })
   await button('Metin yaz').click()
+  await page.keyboard.press('Escape') // açılan liste dar pencerede tıklanacak yeri örter
   await page.mouse.click(...await at(0.2, 0.3))
   await page.getByLabel('Metin', { exact: true }).fill('Ağrı İŞ ğüşıöç ĞÜŞİÖÇ ₺')
   await button('Serbest çizim', true).click()
@@ -108,7 +109,7 @@ test('form: art arda doldurulur, kaydetmeden önce son alan da belgeye geçer', 
   await answers({ box: 0 })
   await page.waitForTimeout(400)
   await box('ad').fill('Son değer')
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].close())
+  await host('close')
   await expect.poll(async () => (await PDFDocument.load(await readFile(f))).getForm().getTextField('ad').getText(), { timeout: 8000 }).toBe('Son değer')
 })
 
@@ -133,12 +134,12 @@ test('araç çubuğu: şekiller, el aracı, taşıma, gizleme', async () => {
   const top = () => page.locator('.viewer').evaluate((e) => e.scrollTop)
   const before = await top()
   await page.mouse.move(700, 600); await page.mouse.down(); await page.mouse.move(700, 400, { steps: 4 }); await page.mouse.up()
-  expect(await top() - before).toBe(200)
+  await expect.poll(async () => await top() - before).toBe(200)
 
-  const from = (await bar.boundingBox())!
-  await page.mouse.move(from.x + 20, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 820, from.y + 128, { steps: 4 }); await page.mouse.up()
+  const from = (await bar.boundingBox())!, far = Math.min(800, Math.floor(await page.evaluate(() => innerWidth) - from.x - from.width - 60))
+  await page.mouse.move(from.x + 20, from.y + 8); await page.mouse.down(); await page.mouse.move(from.x + 20 + far, from.y + 128, { steps: 4 }); await page.mouse.up()
+  await expect.poll(async () => { const to = (await bar.boundingBox())!; return [Math.round(to.x - from.x), Math.round(to.y - from.y)] }).toEqual([far, 120])
   const to = (await bar.boundingBox())!
-  expect([Math.round(to.x - from.x), Math.round(to.y - from.y)]).toEqual([800, 120])
   await button('Diğer', true).click()
   const fly = (await page.locator('.flyout').boundingBox())!
   expect(fly.x + fly.width).toBeLessThan(to.x)
@@ -211,8 +212,9 @@ test('araç çubuğu: form işaretleri, açıklama, çok noktalı şekiller, met
   await drag([0.45, 0.47], [0.45, 0.53])
   await settled()
   await page.screenshot({ path: `${shots}/araclar.png` })
-  const green = await page.locator('[data-page="0"] canvas').evaluate((c: HTMLCanvasElement) => [0.3, 0.45, 0.6].map((x) => { const [r, g, b] = c.getContext('2d')!.getImageData(Math.round(c.width * x), Math.round(c.height * 0.5), 1, 1).data; return g > r + 40 && g > b + 20 }))
-  expect(green).toEqual([true, false, true])
+  // Silinen çizgi, sayfa yeniden çizilince ekrandan kalkar.
+  const green = () => page.locator('[data-page="0"] canvas').evaluate((c: HTMLCanvasElement) => [0.3, 0.45, 0.6].map((x) => { const [r, g, b] = c.getContext('2d')!.getImageData(Math.round(c.width * x), Math.round(c.height * 0.5), 1, 1).data; return g > r + 40 && g > b + 20 }))
+  await expect.poll(green).toEqual([true, false, true])
   await page.keyboard.press('Escape')
   await expect.poll(() => notes().count()).toBe(15)
 

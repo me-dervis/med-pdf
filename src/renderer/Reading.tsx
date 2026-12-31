@@ -28,6 +28,8 @@ export function SpeechBar({ doc, from, onAt, onClose }: { doc: DocState; from: n
   const [note, setNote] = useState('')
   const pages = useRef(new Map<number, ReadBlock[]>())
   useEffect(() => {
+    // Linux'ta web görünümü ses motoru olmadan derlenmiş olabilir.
+    if (!window.speechSynthesis) return () => onAt(null)
     const load = (): void => setVoices([...speechSynthesis.getVoices()].sort((a, b) => Number(b.lang.startsWith('tr')) - Number(a.lang.startsWith('tr'))))
     load()
     speechSynthesis.addEventListener('voiceschanged', load)
@@ -59,7 +61,7 @@ export function SpeechBar({ doc, from, onAt, onClose }: { doc: DocState; from: n
       }
       setNote('Belgenin sonu'); setPlaying(false); onAt(null)
     })().catch((e: Error) => { setNote(e.message); setPlaying(false) })
-    return () => { live = false; speechSynthesis.cancel() }
+    return () => { live = false; window.speechSynthesis?.cancel() }
   }, [playing, spot, rate, chosen, doc.revision])
   const move = (d: 1 | -1): void => { setNote(''); setSpot((s) => s.n + d >= 0 ? { page: s.page, n: s.n + d } : { page: Math.max(0, s.page - 1), n: 0 }) }
   return (
@@ -69,7 +71,7 @@ export function SpeechBar({ doc, from, onAt, onClose }: { doc: DocState; from: n
       <Tool icon="down" label="Sonraki paragraf" onClick={() => move(1)} />
       <label>Hız<input type="range" min={0.5} max={2} step={0.1} value={rate} onChange={(e) => { setRate(Number(e.target.value)); localStorage.setItem('okuma-hizi', e.target.value) }} /></label>
       {voices.length > 0 ? <select aria-label="Ses" value={chosen?.voiceURI} onChange={(e) => { setVoice(e.target.value); localStorage.setItem('okuma-sesi', e.target.value) }}>{voices.map((v) => <option key={v.voiceURI} value={v.voiceURI}>{v.name.replace(/^Microsoft /, '')}</option>)}</select>
-        : <span>Bilgisayarda yüklü ses yok. Windows ayarlarından Türkçe ses ekle.</span>}
+        : <span>Bilgisayarda yüklü ses yok. Bilgisayarının ayarlarından Türkçe ses ekle.</span>}
       {voices.length > 0 && !chosen?.lang.startsWith('tr') && <span className="speech-note">Türkçe ses yüklü değil</span>}
       {note && <span className="speech-note">{note}</span>}
       <Tool icon="close" label="Sesli okumayı kapat" onClick={onClose} />

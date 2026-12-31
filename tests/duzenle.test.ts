@@ -10,7 +10,7 @@ import { modelOf, outLines, plainText } from '../src/shared/edit-model'
 import type { BlockChange, EditBlock } from '../src/shared/types'
 import { imagesToPdf, type Env } from '../src/worker/jobs'
 import { png } from '../src/worker/layout'
-import { readScan, scannedPages } from '../src/worker/scan-edit'
+import { readScan, scannedPages } from '../src/worker/tarama'
 import { PNG } from './fixtures'
 
 let env: Env

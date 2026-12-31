@@ -2,7 +2,7 @@ import { readFile } from 'node:fs/promises'
 import { PDFDocument, PDFName, type PDFDict } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { app, button, drawn, file, killApp, launch, page, shots } from './harness'
+import { host, button, dir, drawn, file, killApp, launch, page, shots } from './harness'
 
 const menu = async (...names: string[]): Promise<void> => {
   await button('Menü', true).click()
@@ -106,19 +106,27 @@ test('yinele, belge özellikleri, not yazarı, son dosyalar ve son oturum', asyn
   await page.getByText('Kaydedildi', { exact: true }).waitFor()
   const note = (await PDFDocument.load(await readFile(f))).getPage(0).node.Annots()!.lookup(0) as PDFDict
   expect((note.lookup(PDFName.of('T')) as never as { decodeText(): string }).decodeText()).toBe('Ayşe Işık')
-  await page.waitForTimeout(1700) // sayfa ve oturum kaydı
+  // Sayfa ve oturum, işler durulunca diske yazılır.
+  await expect.poll(async () => { const j = JSON.parse(await readFile(`${dir}/user/tercihler.json`, 'utf8')); return [j.recent[0]?.page, j.session.length] }, { timeout: 8000 }).toEqual([5, 1])
 
   await killApp()
   await launch()
   await expect.poll(() => page.locator('.tab').count()).toBe(1)
   await expect.poll(now).toBe('6')
+  // Yavaş bilgisayarda tarayıcı boyutu geç bildirir; sayfa onu beklemez, bu arada kaldığı yer de silinmez.
+  await page.addInitScript(() => { const R = window.ResizeObserver; window.ResizeObserver = class extends R { override observe(e: Element): void { setTimeout(() => super.observe(e), 4000) } } })
+  await page.reload()
+  await page.locator('.tab').waitFor()
+  await expect.poll(now).toBe('6')
+  await page.waitForTimeout(1800)
+  expect(JSON.parse(await readFile(`${dir}/user/tercihler.json`, 'utf8')).recent[0].page).toBe(5)
   await button('Başlangıç').click()
   await page.locator('.recent button').filter({ hasText: 'rapor.pdf' }).waitFor()
   await page.waitForTimeout(200)
   await page.screenshot({ path: `${shots}/baslangic.png` })
   await page.locator('.recent button').first().click()
   await drawn(5)
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].setSize(720, 480))
+  await host('size', 720, 480)
   await button('Menü', true).click()
   await page.waitForTimeout(400)
   await page.screenshot({ path: `${shots}/kucuk-menu.png` })
@@ -134,7 +142,7 @@ test('güncelleme penceresi, kendiliğinden güncelleme kapalıyken bunu söyler
   await launch()
   await button('Güncelleme', true).click()
   await page.getByText('Güncelleme kaynağı tanımlı değil').waitFor() // açılış durumu okundu
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('update:state', { phase: 'current' }))
+  await host('send', 'update:state', { phase: 'current' })
   await page.getByText('Yeni sürüm çıkınca kendiliğinden indirilir.').waitFor()
   await button('Kapat', true).last().click()
 
@@ -148,10 +156,44 @@ test('güncelleme penceresi, kendiliğinden güncelleme kapalıyken bunu söyler
   await page.screenshot({ path: `${shots}/guncelleme-kapali.png` })
 })
 
-test('Mac güncellemesi: kurulum dosyası inince ne yapılacağı adım adım yazar', async () => {
+test('güncelleme hazır olunca tek düğmeyle kurulur, sürerken yapılacak iş kalmaz', async () => {
   await launch()
   await button('Güncelleme').waitFor()
-  await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0].webContents.send('update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu', manual: true }))
+  await expect.poll(async () => { await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu' }); return button('9.9.9 hazır').count() }).toBe(1)
+  await button('9.9.9 hazır').click()
+  await button('Şimdi güncelle').waitFor()
+  expect(await page.getByText('sürükle').count()).toBe(0)
+  await page.screenshot({ path: `${shots}/guncelleme-hazir.png` })
+  await host('send', 'update:state', { phase: 'installing', version: '9.9.9', notes: '' })
+  await page.getByText('Bir şey yapman gerekmiyor').waitFor()
+  expect(await button('Şimdi güncelle').count()).toBe(0)
+})
+
+test('güncelleme alınamazsa ya da paketle kuruluysa indirme sayfası açılabilir; kapalıyken "Çıkarken kur" denmez', async () => {
+  await launch()
+  await button('Güncelleme', true).click()
+  await page.getByText('Güncelleme kaynağı tanımlı değil').waitFor()
+  await host('send', 'update:state', { phase: 'error', message: 'Güncelleme başlatılamadı.' })
+  await button('İndirme sayfasını aç').waitFor()
+  await host('send', 'update:state', { phase: 'available', version: '9.9.9', notes: 'Not' })
+  await page.getByText('kendini yenileyemez').waitFor()
+  await button('İndirme sayfasını aç').click()
+  await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: '' })
+  await button('Çıkarken kur').click()
+  await menu('Tercihler')
+  await page.getByLabel('Güncellemeleri kendiliğinden indir').uncheck()
+  await button('Kaydet', true).click()
+  await page.locator('.preferences').waitFor({ state: 'detached' })
+  await button('9.9.9 hazır').click()
+  await button('Sonra', true).waitFor()
+  expect(await button('Çıkarken kur').count()).toBe(0)
+})
+
+test('Mac’te uygulama yerinde yenilenemiyorsa ne yapılacağı adım adım yazar', async () => {
+  await launch()
+  await button('Güncelleme').waitFor()
+  // Uygulamanın açılıştaki kendi bildirimi araya girebilir.
+  await expect.poll(async () => { await host('send', 'update:state', { phase: 'ready', version: '9.9.9', notes: 'Deneme notu', manual: true }); return button('9.9.9 hazır').count() }).toBe(1)
   await button('9.9.9 hazır').click()
   await page.getByText('MED-PDF simgesini Uygulamalar klasörüne sürükle.').waitFor()
   await button('Kapat ve kur').waitFor()
@@ -159,3 +201,55 @@ test('Mac güncellemesi: kurulum dosyası inince ne yapılacağı adım adım ya
   await button('Sonra').click()
   await expect.poll(() => page.getByRole('dialog').count()).toBe(0)
 })
+
+test('sekmeler sığmayınca kayar; etkin sekme görünür, pencere düğmelerine binmez; Bul kutusu dar pencerede açıkta kalır', async () => {
+  const list: string[] = []
+  for (let i = 1; i <= 16; i++) list.push(await file(`uzun adlı belge ${i}.pdf`, await makePdf({ pages: ['Bir'] })))
+  await launch(...list)
+  await expect.poll(() => page.locator('.tab').count()).toBe(16)
+  /** Etkin sekmenin iki düğmesi de tıklanabilir mi; başlıktaki hiçbir düğme pencere düğmelerine ve birbirine biniyor mu. */
+  const look = () => page.evaluate(() => {
+    const r = (e: Element) => e.getBoundingClientRect()
+    const nav = r(document.querySelector('.tabs')!), box = document.querySelector('.caption'), caption = box ? r(box) : { left: innerWidth }, theme = r(document.querySelector('.theme-button')!), update = r(document.querySelector('.theme-button + .update-button')!)
+    const free = [...document.querySelectorAll('.tab.on button')].every((b) => { const q = r(b); return b.contains(document.elementFromPoint(q.x + q.width / 2, q.y + q.height / 2)) })
+    return { free, order: nav.right <= theme.left && theme.right <= update.left && update.right <= caption.left, wide: document.documentElement.scrollWidth <= innerWidth }
+  })
+  const good = { free: true, order: true, wide: true }
+  for (const [w, h] of [[1280, 860], [720, 480]]) {
+    await host('size', w, h)
+    await expect.poll(() => page.evaluate(() => innerWidth)).toBeLessThanOrEqual(w)
+    for (const i of [0, 8, 15]) {
+      await page.locator('.tab-name').nth(i).focus()
+      await page.keyboard.press('Enter')
+      await expect.poll(look).toEqual(good)
+    }
+    await drawn(0)
+    for (const theme of ['dark', 'light']) {
+      await page.evaluate((t) => { document.documentElement.dataset.theme = t }, theme)
+      await page.waitForTimeout(300)
+      await page.screenshot({ path: `${shots}/sekmeler-${w}-${theme}.png` })
+    }
+  }
+  // Tekerlek şeridi kaydırır.
+  const nav = (await page.locator('.tabs').boundingBox())!
+  await page.mouse.move(nav.x + nav.width / 2, nav.y + nav.height / 2)
+  await page.mouse.wheel(0, -5000)
+  await expect.poll(() => page.locator('.tabs').evaluate((e) => e.scrollLeft)).toBe(0)
+  // Son sekme kendi düğmesiyle kapanır.
+  await page.locator('.tab-name').last().focus()
+  await page.locator('.tab-close').last().click()
+  await expect.poll(() => page.locator('.tab').count()).toBe(15)
+  await expect.poll(look).toEqual(good)
+
+  await page.keyboard.press('Control+f')
+  await page.getByLabel('Belgede ara', { exact: true }).fill('Bir')
+  await page.keyboard.press('Enter')
+  await page.locator('.find output').getByText('1 / 1').waitFor()
+  for (const open of [false, true]) {
+    if (open) await button('Arama seçenekleri').click()
+    const [bar, find, center] = await Promise.all(['.quickbar', '.find', '.center'].map((s) => page.locator(s).boundingBox()))
+    expect(find!.x).toBeGreaterThanOrEqual(bar!.x + bar!.width)
+    expect(find!.x + find!.width).toBeLessThanOrEqual(center!.x + center!.width)
+    await page.screenshot({ path: `${shots}/bul-720-${open ? 'secenek' : 'kutu'}.png` })
+  }
+}, 90_000)

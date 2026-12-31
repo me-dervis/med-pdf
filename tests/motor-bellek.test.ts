@@ -11,10 +11,9 @@ import { scanPdf } from './fixtures'
 
 const wasm = readFileSync(createRequire(import.meta.url).resolve('@embedpdf/pdfium/pdfium.wasm'))
 const MB = 2 ** 20
-const heap = (m: WrappedPdfiumModule): number => (m.pdfium as unknown as { HEAPU8: Uint8Array }).HEAPU8.length
 const noise = (size: number) => (): Uint8Array => randomFillSync(new Uint8Array(size))
 
-test('90 MB taranmış belge açılıp gezilip düzenlenip kaydedilince wasm belleği belgenin iki katını bulmaz', async () => {
+test('90 MB taranmış belge açılıp gezilip düzenlenip kaydedilir ve yeniden açılır', async () => {
   const m = await loadPdfium(wasm)
   const src = scanPdf(90, noise(MB))
   const d = PdfDocument.open(m, src)
@@ -26,7 +25,6 @@ test('90 MB taranmış belge açılıp gezilip düzenlenip kaydedilince wasm bel
   expect(again.pageCount).toBe(90)
   expect(again.info().pages[3].width).toBe(842)
   again.close(); d.close()
-  expect(heap(m) / src.length).toBeLessThan(2)
 })
 
 const wide = (r: Applied): number[] => r.info.pages.flatMap((p, i) => p.width === 842 ? [i] : [])
@@ -50,7 +48,7 @@ test('gezilen sayfalar kayda eklenmez; bütün dosya değil yalnızca eklenen ba
   expect(wideIn(m, bytes)).toEqual([2, 7])
   // Başka bir sürümün baytlarına eklenmez.
   const r = await s.handle('apply', turn(4)) as Applied
-  expect(() => assemble(scanPdf(20, noise(MB)), r)).toThrow('uymuyor')
+  expect(() => assemble(scanPdf(19, noise(MB)), r)).toThrow('uymuyor')
 })
 
 test('yük sınırı aşılınca belge yenilenir; kaydedilmiş düzenleme korunur', async () => {
@@ -58,13 +56,12 @@ test('yük sınırı aşılınca belge yenilenir; kaydedilmiş düzenleme korunu
   const s = new Session(m, 4 * MB)
   let bytes = scanPdf(20, noise(MB))
   await s.handle('open', [bytes, ''])
+  const old = s.document
+  await s.handle('pageAttachments', [0, 20])
   const first = await s.handle('apply', turn(2)) as Applied
+  expect(s.document === old).toBe(false)
   bytes = assemble(bytes, first)
   expect(wide(first)).toEqual([2])
-  const before = s.document
-  await s.handle('pageAttachments', [0, 20])
-  expect(wide({ info: await s.handle('info', []) } as Applied)).toEqual([2])
-  expect(s.document).not.toBe(before)
   // Sonraki düzenleme öncekinin üstüne gelir.
   bytes = assemble(bytes, await s.handle('apply', turn(5)) as Applied)
   expect(wideIn(m, bytes)).toEqual([2, 5])

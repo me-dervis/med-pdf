@@ -3,14 +3,14 @@ import { join } from 'node:path'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { expect, test } from 'vitest'
 import { makePdf } from './fixtures'
-import { app, button, dir, drawn, file, killApp, launch, page, shots } from './harness'
+import { button, dir, drawn, file, host, killApp, launch, page, shots } from './harness'
 
 test('motor süreci ölünce arayüz ve değişiklikler durur', async () => {
   await launch(await file('a.pdf', await makePdf()))
   await drawn(0)
   await button('1. sayfayı sil').click()
   await expect.poll(() => page.locator('.thumbs li').count()).toBe(2)
-  const pid = await app.evaluate(() => [...(globalThis as unknown as { medpdfTest: { docs: Map<string, { engine: { pid: number } }> } }).medpdfTest.docs.values()][0].engine.pid)
+  const [{ pid }] = await host<{ pid: number }[]>('docs')
   process.kill(pid)
   await page.waitForTimeout(300)
   await button('Yakınlaştır').click()

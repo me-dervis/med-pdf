@@ -2,13 +2,12 @@ import { readFile, writeFile } from 'node:fs/promises'
 import { expect, test } from 'vitest'
 import { PDFDocument } from '@cantoo/pdf-lib'
 import { makePdf } from './fixtures'
-import { answers, app, button, dir, drawn, file, launch, openDoc, page, tool, values } from './harness'
+import { answers, asked, button, dir, drawn, file, host, launch, openDoc, page, tool, values } from './harness'
 
 type Api = { medpdf: { openPaths(p: string[]): Promise<{ doc: { id: string } }[]>; edit(id: string, e: unknown): Promise<unknown>; save(id: string, as: boolean): Promise<unknown> } }
-type Test = { medpdfTest: { docs: Map<string, { engine: { call: unknown } }>; preparePrint(d: unknown): Promise<unknown> } }
 const edit = (id: string, e: unknown): Promise<unknown> => page.evaluate(([i, x]) => (window as never as Api).medpdf.edit(i as string, x), [id, e] as const)
 const save = (id: string): Promise<unknown> => page.evaluate((i) => (window as never as Api).medpdf.save(i, false), id)
-const open = (): Promise<number> => app.evaluate(() => (globalThis as never as Test).medpdfTest.docs.size)
+const open = (): Promise<number> => host<unknown[]>('docs').then((d) => d.length)
 
 test('aynı dosya iki sekmede açılmaz; dışarıda değişen dosyanın üzerine sorulmadan yazılmaz', async () => {
   const src = await file('Belge.pdf', await makePdf({ pages: ['Bir', 'Iki'] }))
@@ -33,14 +32,12 @@ test('kapanışta birinde vazgeçilirse hiçbir belge kapanmaz', async () => {
   const [a, b] = [await file('a.pdf', await makePdf({ pages: ['A', 'A2'] })), await file('b.pdf', await makePdf({ pages: ['B', 'B2'] }))]
   await launch()
   for (const p of [a, b]) await edit(await openDoc(p), { type: 'delete', pages: [1] })
-  await app.evaluate(({ dialog, BrowserWindow }) => {
-    let n = 0
-    dialog.showMessageBox = (async () => { (globalThis as never as { asked: number }).asked = ++n; return { response: n === 1 ? 1 : 2 } }) as never
-    BrowserWindow.getAllWindows()[0].close(); BrowserWindow.getAllWindows()[0].close()
-  })
-  await expect.poll(() => app.evaluate(() => (globalThis as never as { asked: number }).asked)).toBe(2)
+  await answers({ box: (n) => n === 1 ? 1 : 2 })
+  const count = () => asked.filter((q) => q.kind === 'box').length
+  await host('close'); await host('close')
+  await expect.poll(count).toBe(2)
   await new Promise((r) => setTimeout(r, 300))
-  expect(await app.evaluate(() => (globalThis as never as { asked: number }).asked)).toBe(2)
+  expect(count()).toBe(2)
   expect(await open()).toBe(2)
 })
 
@@ -56,12 +53,8 @@ test('silinen sayfa dışarı verilen kopyada kalmaz; çizilemeyen sayfa boş ya
   expect(bytes.length).toBeGreaterThan(200)
   expect(bytes.subarray(0, original.length).equals(Buffer.from(original))).toBe(false)
   expect((await PDFDocument.load(bytes)).getPageCount()).toBe(1)
-  const failed = await app.evaluate(async (_, i) => {
-    const { docs, preparePrint } = (globalThis as never as Test).medpdfTest
-    const d = docs.get(i)!
-    d.engine.call = () => Promise.reject(new Error('çizilemedi'))
-    return preparePrint(d).then(() => '', (e: Error) => e.message)
-  }, id)
+  await host('stop', id)
+  const failed = await (process.platform === 'win32' ? host('preparePrint', id) : host('print', id, `${dir}/kagit.pdf`)).then(() => '', (e: Error) => e.message)
   expect(failed).toMatch(/yazdırma durduruldu/)
 })
 

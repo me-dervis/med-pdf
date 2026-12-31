@@ -212,7 +212,7 @@ export interface RecoveryItem { id: string; name: string; path: string | null; s
 export type UpdateState =
   | { phase: 'idle' | 'checking' | 'current' | 'unsupported' }
   | { phase: 'downloading'; version: string; notes: string; percent: number }
-  | { phase: 'ready'; version: string; notes: string; /** Mac: kurulum dosyası indi, simgeyi kullanıcı sürükler. */ manual?: boolean }
+  | { phase: 'ready' | 'installing' | /** Paket yöneticisiyle kurulmuş; yeni sürümü kullanıcı kurar. */ 'available'; version: string; notes: string; /** Mac'te uygulama yerinde yenilenemiyor; simgeyi kullanıcı sürükler. */ manual?: boolean }
   | { phase: 'error'; message: string }
 
 // --- e-imza
@@ -246,6 +246,8 @@ export interface SignRequest { page: number; rect: Rect; image: Uint8Array; reas
 export interface TrustedCert { id: string; name: string; issuer: string; validTo: number }
 
 export interface SignatureReport {
+  /** SHA-1 ile atılmış; tek başına güvenilir kanıt sayılmaz. */
+  weak?: boolean
   /** Onay imzasının izin düzeyi; sıradan imzada 0. */
   certified: number
   /** ok: imza sağlam; broken: belge ya da imza değiştirilmiş; unknown: denetlenemedi */
