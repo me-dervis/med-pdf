@@ -148,6 +148,7 @@ impl Uygulama {
         ok
     }
     fn leave(&self) -> bool {
+        if !self.ort.pencere.written() { return false }
         // İmleç hâlâ bir form alanındaysa yazılan son değer de belgeye geçsin.
         self.ort.pencere.blur();
         let all = self.docs();

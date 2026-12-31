@@ -43,9 +43,9 @@ fn on<T: Send>(lib: usize, f: impl FnOnce(*mut c_void) -> T + Send) -> T {
     wait.recv().unwrap()
 }
 /// PDFium'un bir kopyasında açık belge. `turned`: bu kopyada düzeltilmiş sayfalar.
-struct Belge { lib: usize, d: usize, turned: HashSet<i32> }
+struct Belge { lib: usize, d: usize, start: f64, turned: HashSet<i32> }
 /// Belge, okuduğu görüntüleri kapanana dek bellekte tutar; bu kadar okuyunca yeniden açılır.
-const HELD: f64 = 160.0 * 1048576.0;
+const HELD: f64 = 32.0 * 1048576.0;
 extern "C" fn room(to: *mut c_void, w: i32, h: i32) -> *mut u8 { let r = unsafe { &mut *(to as *mut Resim) }; r.w = w as usize; r.h = h as usize; r.data = Vec::with_capacity(r.w * r.h * 4); r.data.as_mut_ptr() }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -73,8 +73,8 @@ impl Ortak {
         let b = { let mut q = self.docs.lock().unwrap(); loop { if let Some(b) = q.pop() { break b } q = self.free.wait(q).unwrap() } };
         let mut g = Elde { b: Some(b), all: self };
         let (lib, d) = (g.lib, g.d);
-        if d != 0 && unsafe { pdf_okunan(d as _) } > HELD { on(lib, move |_| unsafe { pdf_kapat(d as _) }); g.d = 0; g.turned.clear() }
-        if g.d == 0 { g.d = on(lib, |m| unsafe { pdf_ac(m, self.data.0 as _, self.data.1, self.password.as_ptr(), !self.bare) } as usize) }
+        if d != 0 && unsafe { pdf_okunan(d as _) } - g.start > HELD { on(lib, move |_| unsafe { pdf_kapat(d as _) }); g.d = 0; g.turned.clear() }
+        if g.d == 0 { g.d = on(lib, |m| unsafe { pdf_ac(m, self.data.0 as _, self.data.1, self.password.as_ptr(), !self.bare) } as usize); if g.d != 0 { g.start = unsafe { pdf_okunan(g.d as _) } } }
         if g.d == 0 { Err(Hata::Diger("Belge açılamadı.")) } else { Ok(g) }
     }
     fn draw(&self, page: i32, dpi: f64, angle: f64) -> Result<Resim, Hata> {
@@ -202,7 +202,7 @@ pub unsafe extern "C" fn oturum_ac(libs: *const u16, data: *const u8, size: usiz
     let all = Arc::new(Ortak {
         data: (data as usize, size), password: CStr::from_ptr(password).into(), langs: CStr::from_ptr(langs).to_string_lossy().into(), bare,
         fonts: fonts(&CStr::from_ptr(names).to_string_lossy(), if count > 0 { std::slice::from_raw_parts(sizes, count) } else { &[] }),
-        docs: Mutex::new((0..libs.len().min(team)).map(|lib| Belge { lib, d: 0, turned: HashSet::new() }).collect()), free: Condvar::new(),
+        docs: Mutex::new((0..libs.len().min(team)).map(|lib| Belge { lib, d: 0, start: 0.0, turned: HashSet::new() }).collect()), free: Condvar::new(),
         jobs: Mutex::new((VecDeque::new(), false)), bell: Condvar::new(), out: Mutex::new(VecDeque::new())
     });
     let team = (0..team).map(|_| { let a = all.clone(); std::thread::Builder::new().stack_size(16 << 20).spawn(move || a.work()).unwrap() }).collect();

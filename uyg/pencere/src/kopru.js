@@ -65,8 +65,17 @@
     findCards: c('sign:cards'), pickCertificate: c('sign:pickFile'), certificateInfo: c('sign:fileInfo'), sign: c('doc:sign'), saveSigned: c('doc:saveSigned'), signatures: c('doc:signatures'),
     tool: c('tool:run'), cancelTool: c('tool:cancel'), pickFiles: c('tool:files'), onProgress: (fn) => on('tool:progress', fn), links: c('doc:links'), media: c('doc:media'), drawing: c('doc:drawing'), editPage: c('doc:editPage'), lineAt: c('doc:lineAt'), reading: c('doc:reading'),
     openLink: c('link:open'), trusted: c('trust:list'), addTrusted: c('trust:add'), removeTrusted: c('trust:remove'), checkUpdate: c('update:check'), installUpdate: c('update:install'), updatePage: c('update:page'),
-    onUpdate: (fn) => on('update:state', fn), onCommand: (fn) => on('command', fn), onOpenPaths: (fn) => on('open-paths', fn)
+    onUpdate: (fn) => on('update:state', fn), onCommand: (fn) => on('command', fn), onOpenPaths: (fn) => on('open-paths', fn), onLeaving: (fn) => { leave = fn }
   }) })
+
+  // Pencere kapanırken arayüz yarım yazıyı bitirir. Soru yinelendikçe “sürüyor” (null) denir; yanıt kesilirse pencere arayüzü takılmış sayar.
+  let leave = async () => true, leaving = 0
+  on('leaving', (id) => {
+    void call('window:leaving', id, null)
+    if (leaving === id) return
+    leaving = id
+    void leave().catch(() => true).then((ok) => call('window:leaving', id, ok))
+  })
 
   // Çekirdeğin çözemediği resmi tarayıcı çözer.
   on('resim', async ({ id }) => {

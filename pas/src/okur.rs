@@ -296,15 +296,53 @@ fn raised(g: &[u8], w: usize, b: &Kutu, t: &str) -> usize {
     let n = signs.iter().rev().take(tail).take_while(|s| low - s.1 as f64 > tall * 0.32 && ((s.1 - s.0) as f64) < tall * 0.75).count();
     if n < len(t) { n } else { 0 }
 }
-/// Satırların ortanca eğimi: harfi sarkmayan ilk ve son sözcüğün altından ölçülür. Az satırda eğim aranmaz.
-fn lean(l: &[crate::yerlesik::Satir]) -> f64 {
-    let v: Vec<f64> = l.iter().filter_map(|l| {
-        let f: Vec<&[f64; 4]> = l.iter().filter(|w| !has(&w.0, HANGS) && letter(&w.0)).map(|w| &w.1).collect();
-        let (a, b) = (f.first()?, f.last()?);
-        let wide = b[0] - a[0];
-        (wide > a[3].max(b[3]) * 8.0).then(|| (b[1] + b[3] - a[1] - a[3]) / wide)
-    }).collect();
-    if v.len() < 5 { 0.0 } else { middle(v) }
+/// Görüntünün ortası çevresinde döndürür; artı açı, sağdaki noktayı aşağı indirir.
+fn spin((x, y): (f64, f64), w: usize, h: usize, deg: f64) -> (f64, f64) {
+    let ((s, c), (cx, cy)) = (deg.to_radians().sin_cos(), (w as f64 / 2.0, h as f64 / 2.0));
+    (cx + (x - cx) * c - (y - cy) * s, cy + (x - cx) * s + (y - cy) * c)
+}
+/// Sayfanın eğimi (derece; sağa giderken aşağı inen satır artıdır). Motorun bulduğu `near` kabadır, küçük eğimi de görmez; gerçeği görüntüden ölçülür: doğru eğimde satır araları boş kalır, koyu noktalar satırlarda toplanır.
+/// Yalnızca okunan sözcüklerin altına bakılır; sayfadaki resmin çizgileri eğim sanılmasın. Yanıtın ikincisi, sayfanın buna göre döndürülüp döndürülemeyeceğidir.
+fn lean(g: &[u8], w: usize, h: usize, l: &[crate::yerlesik::Satir], near: f64) -> (f64, bool) {
+    // Birkaç satırlık yazı sayfanın eğimini göstermez.
+    if l.len() < 7 { return (near, false) }
+    let f = (w.max(h) / 1000).max(1);
+    let (cw, ch) = (w / f, h / f);
+    if cw < 64 || ch < 64 { return (near, false) }
+    let mut small = vec![0u8; cw * ch];
+    for y in 0..ch { for x in 0..cw { small[y * cw + x] = ((0..f).map(|a| g[(y * f + a) * w + x * f..][..f].iter().map(|v| *v as usize).sum::<usize>()).sum::<usize>() / (f * f)) as u8 } }
+    // Kâğıdın parlaklığı yer yer değişir; koyuluk, noktanın çevresindeki en açık yere göredir.
+    const N: usize = 16;
+    let across = cw.div_ceil(N);
+    let mut light = vec![0u8; across * ch.div_ceil(N)];
+    for (i, v) in small.iter().enumerate() { let l = &mut light[i / cw / N * across + i % cw / N]; *l = (*l).max(*v) }
+    let mut text = vec![false; cw * ch];
+    for (_, [x, y, a, b]) in l.iter().flatten() {
+        let n = |v: f64| (v / f as f64) as usize + 1;
+        for j in 0..=n(b * 1.6) { for i in 0..=n(*a) {
+            let (px, py) = spin((x + (i * f) as f64, y - b * 0.3 + (j * f) as f64), w, h, near);
+            let (px, py) = (px / f as f64, py / f as f64);
+            if px >= 0.0 && py >= 0.0 && (px as usize) < cw && (py as usize) < ch { text[py as usize * cw + px as usize] = true }
+        } }
+    }
+    let dark: Vec<(f64, f64)> = small.iter().enumerate().filter(|(i, v)| text[*i] && (**v as usize) * 4 < light[i / cw / N * across + i % cw / N] as usize * 3).map(|(i, _)| ((i % cw) as f64, (i / cw) as f64)).collect();
+    if dark.len() < 500 { return (near, false) }
+    let pad = cw as f64 * 0.27 + 2.0; // tan 15°
+    let mut rows = vec![0i64; ch + 2 * pad as usize + 2];
+    let mut score = |deg: f64| -> f64 {
+        let t = deg.to_radians().tan();
+        rows.fill(0);
+        for (x, y) in &dark { rows[(y - t * x + pad) as usize] += 1 }
+        rows.windows(2).map(|r| ((r[1] - r[0]) * (r[1] - r[0])) as f64).sum()
+    };
+    if near.abs() > 12.0 { return (near, true) }
+    let mut best = (0.0, 0.0);
+    for i in -40..=40 { let d = near + i as f64 * 0.05; let v = score(d); if v > best.1 { best = (d, v) } }
+    // Birkaç satırda rastgele bir yön öne çıkabilir; belirgin değilse motorun dediği kalır.
+    let tilt = if best.1 > score(near) * 1.05 { best.0 } else { near };
+    // Düz sayfaya yapıştırılmış eğik bir not, sayfanın kendi yazısını eğdirmesin.
+    let straight = score(0.0) > score(-0.7).max(score(0.7)) * 1.1;
+    (tilt, tilt.abs() < 1.0 || !straight)
 }
 
 /// Okunan sayfa ve harfleri.
@@ -344,17 +382,18 @@ impl Okur {
         let langs = &self.langs;
         let Some(m) = self.own.get_or_insert_with(|| crate::yerlesik::Motor::new(langs)) else { return Ok(None) };
         let (mut g, w, h) = show(0.0)?;
-        let mut across = w;
-        let Some(mut found) = m.read(&g, w, h) else { return Ok(None) };
-        let mut slope = lean(&found);
+        let (mut across, mut down) = (w, h);
+        let Some((mut found, mut near)) = m.read(&g, w, h) else { return Ok(None) };
+        let (mut tilt, sure) = lean(&g, w, h, &found, near);
         let mut angle = 0.0;
-        if deskew && (0.25..=15.0).contains(&slope.atan().to_degrees().abs()) {
-            angle = -slope.atan().to_degrees(); // PDF'te yukarı artıdır
+        if deskew && sure && (0.25..=15.0).contains(&tilt.abs()) {
+            angle = -tilt; // PDF'te yukarı artıdır
             let (g2, w, h) = show(angle)?;
             let Some(f) = m.read(&g2, w, h) else { return Ok(None) };
-            (found, g, across) = (f, g2, w);
-            slope = 0.0;
+            ((found, near), g, across, down, tilt) = (f, g2, w, h, f64::NAN);
         }
+        // Kutular `near` kadar düzeltilmiş gelir; kalan eğim taban çizgisindedir.
+        let slope = if tilt.is_nan() { 0.0 } else { (tilt - near).to_radians().tan() };
         attach(&mut found);
         let lines = found.into_iter().map(|l| {
             let mut words: Vec<Sozcuk> = vec![];
@@ -364,7 +403,7 @@ impl Okur {
                 if let Some(o) = words.last_mut() && ["ı", "I", "l", "i", "1"].contains(&o.text.as_str()) && text.starts_with(['.', ',']) && digit(&text) && (box_.x0 - o.box_.x1) as f64 <= h * 0.5 {
                     o.text = format!("1{text}"); o.box_ = join(&[o.box_, box_]); continue
                 }
-                let up = raised(&g, across, &box_, &text);
+                let up = if near == 0.0 { raised(&g, across, &box_, &text) } else { 0 };
                 if up > 0 { let at = text.len() - up; text = text[..at].to_string() + &superscript(&text[at..]) }
                 words.push(Sozcuk { text, conf: 90.0, box_, ..Default::default() })
             }
@@ -373,11 +412,20 @@ impl Okur {
             let foot = |w: &Sozcuk| w.box_.y1 as f64 - slope * (mx(&w.box_) - x0 as f64);
             let feet: Vec<f64> = words.iter().filter(|w| !has(&w.text, HANGS)).map(foot).collect();
             let y = if feet.is_empty() { middle(words.iter().map(|w| foot(w) - high(&w.box_) * 0.2).collect()) } else { middle(feet) };
-            Dizi { baseline: Kutu { x0, y0: y as i32, x1, y1: (y + slope * (x1 - x0) as f64) as i32 }, words }
+            let mut l = Dizi { baseline: Kutu { x0, y0: y as i32, x1, y1: (y + slope * (x1 - x0) as f64) as i32 }, words };
+            if near != 0.0 {
+                let at = |x: f64, y: f64| spin((x, y), across, down, near);
+                let (a, z) = (at(x0 as f64, l.baseline.y0 as f64), at(x1 as f64, l.baseline.y1 as f64));
+                l.baseline = Kutu { x0: a.0 as i32, y0: a.1 as i32, x1: z.0 as i32, y1: z.1 as i32 };
+                for w in &mut l.words { let b = w.box_; let (cx, cy) = (mx(&b), (b.y0 + b.y1) as f64 / 2.0); let p = at(cx, cy); let (dx, dy) = ((p.0 - cx) as i32, (p.1 - cy) as i32); w.box_ = Kutu { x0: b.x0 + dx, y0: b.y0 + dy, x1: b.x1 + dx, y1: b.y1 + dy } }
+            }
+            l
         }).collect();
         Ok(Some((angle, lines)))
     }
     fn attempt(&mut self, show: &mut dyn FnMut(f64) -> Result<Sayfa, Hata>, turn: &mut Option<f64>) -> R<(Sayfa, Vec<Dizi>)> {
+        // Önceki sayfanın görüntüleri, yenisi hazırlanırken durmasın.
+        for m in [Some(&self.main), self.second.as_ref()].into_iter().flatten() { m.load(&[255; 64], 8, 8)? }
         let mut s = show(turn.unwrap_or(0.0))?;
         self.second_ready = false;
         // Boş sayfada okunacak bir şey yoktur.
@@ -846,9 +894,49 @@ mod hizli {
     }
     /// Sağa doğru alçalan satır, PDF'te eksi açıdır; ters işaret sayfayı iki kat eğer.
     #[test]
-    fn slope_of_a_falling_page_is_positive() {
-        let l: Vec<_> = (0..8).map(|i| { let y = 100.0 + i as f64 * 40.0; vec![word("ne", 100.0, y, 40.0, 20.0), word("orta", 500.0, y + 4.0, 60.0, 20.0), word("son", 1100.0, y + 10.0, 60.0, 20.0)] }).collect();
-        assert!((lean(&l) - 0.01).abs() < 1e-9);
-        assert_eq!(lean(&l[..3]), 0.0);
+    fn slope_is_measured_from_the_picture() {
+        let (w, h) = (1240usize, 1754usize);
+        // Sözcük boyunda koyu parçalar; kâğıt bir yana doğru kararır.
+        let page = |deg: f64, lines: usize| -> Vec<u8> {
+            let t = deg.to_radians().tan();
+            (0..w * h).map(|i| {
+                let (x, y) = ((i % w) as f64, (i / w) as f64);
+                let paper = 250.0 - 80.0 * x / w as f64;
+                let v = y - t * (x - 620.0) - 200.0;
+                let ink = (120.0..1120.0).contains(&x) && v >= 0.0 && (v / 34.0) < lines as f64 && v % 34.0 < 14.0 && (x + (v / 34.0).floor() * 37.0) % 90.0 < 70.0;
+                (if ink { paper * 0.2 } else { paper }) as u8
+            }).collect()
+        };
+        // Motorun verdiği gibi düz sözcük kutuları, 90 noktada bir.
+        let words = |lines: usize| -> Vec<_> { (0..lines).map(|n| (0..11).map(|k| word("ne", 120.0 + k as f64 * 90.0, 200.0 + n as f64 * 34.0, 70.0, 14.0)).collect::<Vec<_>>()).collect() };
+        for (deg, near) in [(-12.0, -11.8), (-5.0, -5.0), (-2.0, -1.8), (-1.0, 0.0), (-0.5, 0.0), (0.0, 0.0), (0.3, 0.0), (0.5, 0.0), (1.0, 0.0), (1.5, 0.0), (2.0, 1.8), (10.0, 10.2)] {
+            let (got, sure) = lean(&page(deg, 35), w, h, &words(35), near);
+            assert!(sure && (got - deg).abs() < 0.12, "{deg} yerine {got}");
+        }
+        // Az satırlı düz sayfadaki eğik çizgili resim sayfayı eğdirmez.
+        let mut g = page(0.0, 8);
+        for y in 600..1600 { for x in 150..1100 { if (y as f64 - 0.14 * x as f64).rem_euclid(24.0) < 10.0 { g[y * w + x] = 20 } } }
+        assert_eq!(lean(&g, w, h, &words(8), 0.0), (0.0, true));
+        // Az satırda ve boş sayfada eğim aranmaz.
+        assert_eq!((lean(&page(1.0, 4), w, h, &words(4), 0.0), lean(&page(1.0, 0), w, h, &words(8), 0.0)), ((0.0, false), (0.0, false)));
+        // Üstü düz, altı eğik yazı: sayfa döndürülmez.
+        let (flat, note) = (page(0.0, 40), page(-7.0, 40));
+        let mixed: Vec<u8> = (0..w * h).map(|i| if i / w < 500 { flat[i] } else { note[i] }).collect();
+        assert!(!lean(&mixed, w, h, &words(40), -7.0).1);
+    }
+    #[test]
+    fn spin_turns_the_right_side_down() {
+        let (x, y) = spin((200.0, 50.0), 200, 100, 90.0);
+        assert!((x - 100.0).abs() < 1e-9 && (y - 150.0).abs() < 1e-9);
+        let (x, y) = spin(spin((30.0, 80.0), 200, 100, 7.0), 200, 100, -7.0);
+        assert!((x - 30.0).abs() < 1e-9 && (y - 80.0).abs() < 1e-9);
+    }
+    /// 1000 nokta boyunca 60 nokta alçalan satırda da yazı, düz satırdaki boydadır.
+    #[test]
+    fn slanted_line_keeps_its_size() {
+        let line = |fall: i32| Dizi { baseline: Kutu { x0: 0, y0: 130, x1: 1050, y1: 130 + fall * 1050 / 1000 }, words: (0..11).map(|i| { let x = i * 100; let y = 100 + fall * (x + 25) / 1000; Sozcuk { text: "ne".into(), conf: 90.0, box_: Kutu { x0: x, y0: y, x1: x + 50, y1: y + 30 }, ..Default::default() } }).collect() };
+        let size = |fall| crate::yazi::layer(&[line(fall)], 72.0)[0].size;
+        assert!((size(60) - size(0)).abs() < 2.0, "{} yerine {}", size(0), size(60));
+        assert_eq!(crate::yazi::layer(&[Dizi { words: vec![], ..line(0) }], 72.0).len(), 0);
     }
 }

@@ -2,7 +2,7 @@
 use crate::belge::{Belge, DocInfo, Kind, PdfError, R, View, fail};
 use crate::katman;
 use crate::pdfium::Api;
-use crate::tel::{Bytes, Edit};
+use crate::tel::{Bytes, Edit, part};
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
@@ -21,9 +21,9 @@ const HUGE: usize = 512 << 20;
 /// Değişikliğin sonucu. Artımlı kayıtta büyük dosya süreçler arasında dolaşmasın diye yalnızca `base` baytından sonrası gelir; `seam`, öncesinin son baytlarıdır.
 #[derive(Serialize)]
 #[serde(untagged)]
-pub enum Applied { Whole { info: DocInfo, bytes: Bytes }, Tail { info: DocInfo, base: usize, seam: Bytes, tail: Bytes } }
+pub enum Applied { Whole { info: DocInfo, bytes: Value }, Tail { info: DocInfo, base: usize, seam: Bytes, tail: Bytes } }
 #[derive(Serialize)]
-struct Shot { width: i32, height: i32, packed: bool, data: Bytes }
+struct Shot { width: i32, height: i32, packed: bool, data: Value }
 pub struct Oturum {
     m: &'static Api, limit: usize, doc: Option<Belge>,
     /// Ana süreçteki sürüm, belgenin açıldığı baytlar ile bu ektir.
@@ -101,14 +101,14 @@ impl Oturum {
         let d = self.doc()?;
         // JS'ten sonsuz sayı boş gelir.
         const ALL: usize = u32::MAX as usize;
-        match op {
+        let r = match op {
             "info" => out(d.info()),
-            "render" => { let v = View { printing: or(a, 2, false)?, crisp: or(a, 3, false)?, bare: or(a, 4, false)? }; let b = d.render(arg(a, 0)?, arg(a, 1)?, v)?; let small = if or(a, 5, false)? { crate::topla::pack(&b.data) } else { None }; out(Shot { width: b.width, height: b.height, packed: small.is_some(), data: Bytes(small.unwrap_or(b.data)) }) }
+            "render" => { let v = View { printing: or(a, 2, false)?, crisp: or(a, 3, false)?, bare: or(a, 4, false)? }; let b = d.render(arg(a, 0)?, arg(a, 1)?, v)?; let small = if or(a, 5, false)? { crate::topla::pack(&b.data) } else { None }; out(Shot { width: b.width, height: b.height, packed: small.is_some(), data: part(small.unwrap_or(b.data)) }) }
             "text" => out(d.text(arg(a, 0)?)?),
             "search" => out(d.search(&arg::<String>(a, 0)?, arg(a, 1)?, or(a, 2, crate::ara::MAX_HITS)?, or(a, 3, 0)?, or(a, 4, ALL)?)),
             "attachment" => out(Bytes(d.attachment(&arg::<String>(a, 0)?)?)),
             "pageAttachments" => out(d.page_attachments(arg(a, 0)?, or(a, 1, ALL)?)),
-            "save" => out(Bytes(d.save(or(a, 0, false)?)?)),
+            "save" => Ok(part(d.save(or(a, 0, false)?)?)),
             "signatures" => out(d.signatures()),
             "marks" => out(d.marks(arg(a, 0)?)?),
             "notes" => out(d.notes(arg(a, 0)?, or(a, 1, ALL)?)?),
@@ -122,7 +122,10 @@ impl Oturum {
             "lineAt" => out(d.line_at(arg(a, 0)?, arg(a, 1)?, arg(a, 2)?)?),
             "editPage" => out(d.edit_page(arg(a, 0)?)?),
             _ => fail(format!("Geçersiz işlem: {op}"))
-        }
+        };
+        // Bütün belgeyi gezen istek, açtığı görüntüleri ardında bırakmasın.
+        if ["save", "pageAttachments"].contains(&op) { let _ = self.lighten(self.limit.min(BEFORE_EDIT)); }
+        r
     }
     /// Değişikliği uygular ve yeni sürümü verir. Tek istektir: arada süreç yenilenirse yapılmamış değişiklik yapılmış sanılmaz.
     fn apply(&mut self, e: Edit, full: bool) -> R<Applied> {
@@ -155,7 +158,7 @@ impl Oturum {
         }
         let (bytes, password) = (Arc::new(d.save(!whole)?), d.password().to_string());
         self.open(bytes.clone(), &password)?;
-        Ok(Applied::Whole { info: self.doc()?.info(), bytes: Bytes(bytes.to_vec()) })
+        Ok(Applied::Whole { info: self.doc()?.info(), bytes: part(bytes) })
     }
     /// Belge bilgileri değişince XMP üst verisi de değişir. PDFium onu yazamadığı için kaydın sonuna eklenir; imzasız belge, eski değer kalmasın diye baştan yazılır.
     fn describe(&mut self, values: &BTreeMap<String, String>) -> R<Applied> {
@@ -163,7 +166,8 @@ impl Oturum {
         let (signed, password) = (d.signature_count() > 0, d.password().to_string());
         let mut bytes = d.save(signed)?;
         if let Some(b) = crate::ustveri::sync(&bytes, values) { bytes = if signed { b } else { Belge::open(self.m, b.into(), &password)?.save(false)? } }
-        self.open(bytes.clone().into(), &password)?;
-        Ok(Applied::Whole { info: self.doc()?.info(), bytes: Bytes(bytes) })
+        let bytes = Arc::new(bytes);
+        self.open(bytes.clone(), &password)?;
+        Ok(Applied::Whole { info: self.doc()?.info(), bytes: part(bytes) })
     }
 }

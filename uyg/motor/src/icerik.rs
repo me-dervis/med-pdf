@@ -6,7 +6,7 @@ use crate::onar::object_texts;
 use crate::pdfium::H;
 use crate::resim::{Resim, jpeg, light};
 use crate::sekil::Point;
-use crate::tel::{BookmarkEdit, Edit, Lay, Margins, Only, PageBox, PageLink, TextLine, Tone, WebLink};
+use crate::tel::{BookmarkEdit, Edit, Lay, LiftPage, Margins, Only, PageBox, PageLink, TextLine, Tone, WebLink};
 use crate::yaz::{BOLD, Color, REGULAR, Yazi};
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::f64::consts::PI;
@@ -349,7 +349,12 @@ pub fn content_edit(d: &Belge, e: &Edit) -> R<()> {
         }),
         Edit::Block { page, block, guard, change, force } => { d.valid(&[*page])?; kutu::block_edit(d, *page, *force, kutu::Job::Change { block: *block, guard, change }) }
         Edit::AddText { page, x, y, width, lines, align, force } => { d.valid(&[*page])?; kutu::block_edit(d, *page, *force, kutu::Job::Add { x: *x, y: *y, width: *width, lines, align: *align }) }
-        Edit::Lift { page, dpi, words, picture, rules } => { d.valid(&[*page])?; kutu::lift(d, *page, *dpi, words, picture.as_ref().map(|p| &p.0[..]), rules) }
+        Edit::Lift { page, dpi, words, picture, rules, read } => {
+            d.valid(&[*page])?;
+            let own = read.as_ref().map(|b| serde_json::from_slice::<LiftPage>(&b.0)).transpose().or_else(|_| fail("Geçersiz işlem."))?;
+            let (words, rules) = own.as_ref().map_or((words, rules), |o| (&o.words, &o.rules));
+            kutu::lift(d, *page, *dpi, words, picture.as_ref().map(|p| &p.0[..]), rules)
+        }
         Edit::RemoveObject { page, index } => d.with_page(*page, |p| { let o = unsafe { (m.FPDFPage_GetObject)(p, *index) }; if !d.discard(p, o) { return fail("Nesne silinemedi.") } d.commit(p) }),
         _ => fail("Geçersiz işlem.")
     }
@@ -557,7 +562,17 @@ fn object_at(d: &Belge, page: H, x: f64, y: f64, only: Only) -> R<Leaf> {
 }
 #[cfg(test)]
 mod tests {
-    use super::{Rect, grow};
+    use super::{Edit, LiftPage, Rect, grow};
+    /// Sözcükler ek olarak gelir; istek okunurken açılmaz.
+    #[test]
+    fn lifted_words_arrive_as_bytes() {
+        let page = br##"{"formulas":0,"dpi":200,"words":[{"text":"\u011f","x":1.5,"base":20,"ink":{"x":1,"y":2,"w":3,"h":4},"size":10,"stretch":1,"bold":false,"italic":true,"color":[0,0,0],"family":"Arial"}],"rules":[{"down":true,"at":1,"a":2,"b":3,"thick":0.5,"color":[1,2,3]}]}"##;
+        let (e, _) = crate::tel::with_parts(vec![page.to_vec()], || serde_json::from_value::<Edit>(serde_json::json!({ "type": "lift", "page": 3, "dpi": 200, "read": { "$b": 0 } })));
+        let Ok(Edit::Lift { page: 3, words, picture: None, rules, read: Some(b), .. }) = e else { panic!() };
+        assert!(words.is_empty() && rules.is_empty());
+        let p: LiftPage = serde_json::from_slice(&b.0).unwrap();
+        assert_eq!((&p.words[0].text[..], p.words[0].x, p.words[0].italic, p.rules[0].thick), ("ğ", 1.5, true, 0.5));
+    }
     #[test]
     fn letters_of_an_address_join_per_line() {
         let r = |x, y, w, h| Rect { x, y, w, h };

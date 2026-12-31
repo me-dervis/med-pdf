@@ -4,7 +4,7 @@ import { draw, onScreen } from './draw'
 import type { Bitmap, DocState, Layout, PageLink, Rect, SearchHit, TextRun, Zoom } from '../shared/types'
 import { applyProof, type Proof } from '../shared/proof'
 import { Rulers, TechContext, TechLayer } from './Technical'
-import { EditLayer } from './Editing'
+import { EditContext, EditLayer } from './Editing'
 import { MarkLayer, RUNS, useTextMarking, type Marking, type SendEdit } from './Marks'
 
 const GAP = 20
@@ -184,6 +184,7 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
   }, [tops])
   const first = rows[Math.max(0, at(top) - 1)][0]
   const lastVisible = rows[Math.min(rows.length - 1, at(top + size.h) + 1)].at(-1)!
+  const edit = useContext(EditContext)
   const pageAt = (y: number): number => { const row = rows[at(y + size.h / 3)]; return row.includes(asked) ? asked : row[0] }
   const placeAt = (y: number): Place => { const p = pageAt(y); return { page: p, y: (y - spots[p].top) / k } }
   const page = pageAt(top)
@@ -224,6 +225,10 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
     return () => el.removeEventListener('wheel', wheel)
   }, [onZoom])
 
+  // Yazı kutusu açık olan sayfa uzağa kaydırılınca da durur; sökülürse yarım yazı kaybolur.
+  const writing = editing ? edit?.writer.current?.page : undefined
+  const shown = pages.slice(first, lastVisible + 1).map((_, i) => first + i)
+  if (writing !== undefined && pages[writing] && !shown.includes(writing)) shown.push(writing)
   return (
     <div className={hand ? 'viewer hand' : 'viewer'} ref={box}
       onPointerDown={(e) => {
@@ -243,8 +248,8 @@ export function Viewer({ doc, zoom, layout, turn, lens, speaking, present, hits,
         setTop(y); anchor.current = pageAt(y); if (!present) onScroll(placeAt(y))
       }}>
       <div className="stack" style={{ height: total, minWidth: widest * k * (paired ? 2 : 1) + (paired ? SPINE : 0) + side * 2 }}>
-        {size.w > 0 && pages.slice(first, lastVisible + 1).map((p, i) => {
-          const n = first + i
+        {size.w > 0 && shown.map((n) => {
+          const p = pages[n]
           return (
             <PageView key={n} doc={doc} turn={turn} spoken={speaking?.page === n ? speaking.rect : null} index={n} k={k} width={p.width * k} height={p.height * k} top={spots[n].top} x={spots[n].x}
               hits={hits} current={current} onPlace={onPlace} exact={exact} point={point} onLink={onLink}

@@ -7,15 +7,21 @@ use std::collections::BTreeMap;
 use std::io::BufReader;
 use std::path::PathBuf;
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock, Weak};
 use std::time::{Duration, Instant};
 
 const EXIT_MEMORY: i32 = 71;
+/// İş süreci bellek yetmediği için kapandı.
+pub const NO_MEMORY: &str = "Bellek yetmedi, belgen değişmedi. Diğer programları kapatıp yeniden dene.";
 const TIMEOUT: Duration = Duration::from_secs(60);
 /// Bu süre boyunca kullanılmayan belgenin süreci bırakılır; belge burada durduğu için ilk istekte yeniden açılır.
 const IDLE: Duration = Duration::from_secs(300);
+/// Son kullanılan belge değilse.
+const IDLE_BACK: Duration = Duration::from_secs(30);
+/// Uzun tarama sürerken.
+const IDLE_SCAN: Duration = Duration::from_secs(5);
 
 /// Pencere açmayan komut.
 pub fn command(exe: impl AsRef<std::ffi::OsStr>) -> Command {
@@ -72,17 +78,24 @@ pub struct Ortam {
     pub surum: String, pub deneme: bool, pub pencere: Arc<dyn Pencere>,
     /// Kullanıcının tanıttığı sertifikalar (DER); her imza denetimine eklenir.
     pub guven: Mutex<Vec<Bayt>>,
-    pub isler: Mutex<BTreeMap<u64, Durdur>>, pub sayac: AtomicU64
+    pub isler: Mutex<BTreeMap<u64, Durdur>>, pub sayac: AtomicU64,
+    /// Süren uzun taramalar ve son kullanılan belge motoru; boş duran süreçlerin ne kadar bekleyeceğini belirler.
+    tarama: AtomicUsize, son: AtomicU64
 }
 /// “Durdur” düğmesinin kaydı; bırakılınca silinir.
 pub struct Kayit<'a>(&'a Ortam, u64);
 impl Drop for Kayit<'_> { fn drop(&mut self) { self.0.isler.lock().unwrap().remove(&self.1); } }
+/// Yaşadığı sürece boş duran belge süreçleri çabuk bırakılır.
+pub struct Tasarruf<'a>(&'a Ortam);
+impl Drop for Tasarruf<'_> { fn drop(&mut self) { self.0.tarama.fetch_sub(1, Ordering::SeqCst); } }
 pub fn durduruldu() -> Hata { Hata { code: "DURDU", message: "İşlem durduruldu.".into() } }
 
 impl Ortam {
     pub fn new(motor: PathBuf, lib: PathBuf, veri: PathBuf, gecici: PathBuf, kaynak: PathBuf, surum: &str, deneme: bool, pencere: Arc<dyn Pencere>) -> Arc<Ortam> {
-        Arc::new(Ortam { motor, lib, veri, gecici, kaynak, surum: surum.into(), deneme, pencere, guven: Mutex::default(), isler: Mutex::default(), sayac: AtomicU64::new(1) })
+        Arc::new(Ortam { motor, lib, veri, gecici, kaynak, surum: surum.into(), deneme, pencere, guven: Mutex::default(), isler: Mutex::default(), sayac: AtomicU64::new(1), tarama: AtomicUsize::new(0), son: AtomicU64::new(0) })
     }
+    pub fn thrift(&self) -> Tasarruf<'_> { self.tarama.fetch_add(1, Ordering::SeqCst); Tasarruf(self) }
+    fn patience(&self, motor: u64) -> Duration { if self.tarama.load(Ordering::SeqCst) > 0 { IDLE_SCAN } else if self.son.load(Ordering::Relaxed) == motor { IDLE } else { IDLE_BACK } }
     pub fn tell(&self, text: &str, percent: f64) { self.pencere.send("tool:progress", &json!({ "text": text, "percent": percent })) }
     pub fn cancel(&self) { let all: Vec<_> = self.isler.lock().unwrap().values().cloned().collect(); all.iter().for_each(|f| f()) }
     pub fn stoppable(&self, f: impl Fn() + Send + Sync + 'static) -> Kayit<'_> { let n = self.sayac.fetch_add(1, Ordering::Relaxed); self.isler.lock().unwrap().insert(n, Arc::new(f)); Kayit(self, n) }
@@ -144,16 +157,20 @@ impl Yardimci {
     }
     pub fn dead(&self) -> bool { self.dead.load(Ordering::SeqCst) }
     pub fn call(&self, op: &str, args: Deger, mut reply: impl FnMut(Deger), mut progress: impl FnMut(Deger)) -> Sonuc<Deger> {
-        let gone = || { self.dead.store(true, Ordering::SeqCst); Err(Hata { code: "KAPANDI", message: "Bu sayfada okuma beklenmedik şekilde durdu.".into() }) };
-        if self.dead() { return gone() }
+        let gone = |exit| {
+            self.dead.store(true, Ordering::SeqCst);
+            let (code, m) = if exit == Some(EXIT_MEMORY) { ("MEMORY", NO_MEMORY) } else { ("KAPANDI", "Bu sayfada okuma beklenmedik şekilde durdu.") };
+            Err(Hata { code, message: m.into() })
+        };
+        if self.dead() { return gone(None) }
         self.surec.send(nesne!{ "op": op, "args": args });
         for o in self.rx.lock().unwrap().iter() {
-            let Olay::Ileti(m) = o else { return gone() };
+            let m = match o { Olay::Ileti(m) => m, Olay::Cikis(c) => return gone(Some(c)) };
             let has = |k: &str| m.v.get(k).is_some();
             if has("reply") { reply(m.get("reply")) } else if has("progress") { progress(m.get("progress")) }
             else if let Some(e) = m.v.get("error").and_then(Value::as_str) { return hata(e) } else { return Ok(m.get("result")) }
         }
-        gone()
+        gone(None)
     }
 }
 impl Drop for Yardimci { fn drop(&mut self) { self.surec.kill() } }
@@ -170,21 +187,23 @@ struct Ic {
     /// Süreç açılıştan beri bir iş bitirdi; belleği artık temiz sayılmaz.
     used: bool,
     /// Yanıt bekleyenler, gönderildikleri sırayla.
-    jobs: BTreeMap<u64, Is>, next: u64, closed: bool, idle: Option<Instant>, opening: Option<Instant>, size: usize
+    jobs: BTreeMap<u64, Is>, next: u64, closed: bool, /** Boş kaldığı an. */ idle: Option<Instant>,
+    /// Süreç, `surum`a henüz yazılmamış bir değişikliği taşıyor.
+    ahead: bool, opening: Option<Instant>, size: usize
 }
 /// Belge süreciyle konuşur. Süreç ölürse yalnızca o sırada işlenen istek başarısız olur; bekleyenler yeni süreçte sürer.
-pub struct Motor { ort: Arc<Ortam>, ic: Mutex<Ic>, pub surum: Mutex<Surum>, me: OnceLock<Weak<Motor>> }
+pub struct Motor { ort: Arc<Ortam>, no: u64, ic: Mutex<Ic>, pub surum: Mutex<Surum>, me: OnceLock<Weak<Motor>> }
 
 fn lost(why: &str, op: &str) -> Hata {
     const SAFE: &str = "Belgen ve önceki değişikliklerin duruyor.";
     let (code, message) = match (why, op) {
         ("MEMORY", "render") => ("MEMORY", "Bu sayfanın görüntüsü çok büyük, bellek yetmedi. Diğer sayfaları kullanabilirsin.".into()),
-        ("MEMORY", "open") => ("MEMORY", "Bu belgeyi açmaya bellek yetmedi.".into()),
-        ("MEMORY", _) => ("MEMORY", format!("Bu işlem için bellek yetmedi. {SAFE}")),
+        ("MEMORY", "open") => ("MEMORY", "Bu belgeyi açmaya bellek yetmedi. Diğer programları kapatıp yeniden dene.".into()),
+        ("MEMORY", _) => ("MEMORY", format!("Bu işlem için bellek yetmedi. {SAFE} Diğer programları kapatıp yeniden dene.")),
         ("TIMEOUT", "open") => ("TIMEOUT", "Belgenin açılması çok uzun sürdüğü için durduruldu.".into()),
         ("TIMEOUT", _) => ("TIMEOUT", format!("Bu işlem çok uzun sürdüğü için durduruldu. {SAFE}")),
-        (_, "open") => ("CRASHED", "PDF motoru bu belgeyi açarken beklenmedik şekilde kapandı.".into()),
-        _ => ("CRASHED", format!("PDF motoru bu işlemde beklenmedik şekilde kapandı. {SAFE}"))
+        (_, "open") => ("CRASHED", "Bu belge açılırken beklenmedik bir sorun oldu.".into()),
+        _ => ("CRASHED", format!("Bu işlem beklenmedik şekilde durdu. {SAFE}"))
     };
     Hata { code, message }
 }
@@ -204,7 +223,7 @@ fn code(s: &str) -> &'static str { ["PASSWORD", "MEMORY", "CRASHED", "TIMEOUT", 
 
 impl Motor {
     pub fn new(ort: Arc<Ortam>, surum: Surum) -> Arc<Motor> {
-        let m = Arc::new(Motor { ort, ic: Mutex::default(), surum: Mutex::new(surum), me: OnceLock::new() });
+        let m = Arc::new(Motor { no: ort.sayac.fetch_add(1, Ordering::Relaxed), ort, ic: Mutex::default(), surum: Mutex::new(surum), me: OnceLock::new() });
         let weak = Arc::downgrade(&m);
         let _ = m.me.set(weak.clone());
         std::thread::spawn(move || loop { std::thread::sleep(Duration::from_millis(500)); let Some(m) = weak.upgrade() else { break }; if !m.tick() { break } });
@@ -231,6 +250,7 @@ impl Motor {
         let (tx, rx) = channel();
         let mut i = self.ic.lock().unwrap();
         if i.closed { return Err(Hata { code: "CLOSED", message: "Belge kapatıldı.".into() }) }
+        self.ort.son.store(self.no, Ordering::Relaxed);
         i.next += 1;
         let id = i.next;
         i.jobs.insert(id, Is { op: op.into(), ms: time_for(op, &args), args: args.clone(), deadline: None, again: false, tx });
@@ -265,7 +285,7 @@ impl Motor {
             for (id, j) in &i.jobs { s.send(nesne!{ "id": *id as usize, "op": &j.op[..], "args": j.args.clone() }) }
         } else {
             i.used = true;
-            if let Some(j) = m.v["id"].as_u64().and_then(|id| i.jobs.remove(&id)) { let _ = j.tx.send(r); }
+            if let Some(j) = m.v["id"].as_u64().and_then(|id| i.jobs.remove(&id)) { i.ahead |= j.op == "apply" && r.is_ok(); let _ = j.tx.send(r); }
         }
         Self::watch(&mut i);
     }
@@ -283,18 +303,24 @@ impl Motor {
     }
     /// İstekler sırayla işlenir; süre, isteğin sırası gelince başlar. Uzun bir işin arkasında bekleyen istek onu durdurmaz.
     fn watch(i: &mut Ic) {
-        i.idle = i.jobs.is_empty().then(|| Instant::now() + IDLE);
+        i.idle = i.jobs.is_empty().then(Instant::now);
         if let Some(j) = i.jobs.values_mut().next() { let ms = j.ms; j.deadline.get_or_insert_with(|| Instant::now() + ms); }
     }
     fn tick(&self) -> bool {
         let mut i = self.ic.lock().unwrap();
         let past = |t: Option<Instant>| t.is_some_and(|t| t <= Instant::now());
         if past(i.opening) || (i.ready && past(i.jobs.values().next().and_then(|j| j.deadline))) { self.fail(&mut i, "TIMEOUT", None) }
-        else if past(i.idle) { Self::drop_child(&mut i) }
+        else if i.idle.is_some_and(|t| t.elapsed() >= self.ort.patience(self.no)) { Self::drop_child(&mut i) }
         !i.closed
     }
     fn reject_all(i: &mut Ic, e: &Hata) { for j in std::mem::take(&mut i.jobs).into_values() { let _ = j.tx.send(Err(e.clone())); } }
-    fn drop_child(i: &mut Ic) { (i.ready, i.idle, i.opening) = (false, None, None); if let Some((_, c)) = i.child.take() { c.kill() } }
+    fn drop_child(i: &mut Ic) { (i.ready, i.ahead, i.idle, i.opening) = (false, false, None, None); if let Some((_, c)) = i.child.take() { c.kill() } }
+    /// `apply` sonucunu güncel sürüm yapar. O sırada süreç yenilendiyse eski baytlarla açılmıştır; bırakılır.
+    pub fn accept(&self, v: Surum) {
+        let mut i = self.ic.lock().unwrap();
+        *self.surum.lock().unwrap() = v;
+        if !std::mem::take(&mut i.ahead) { self.restart(&mut i) }
+    }
     pub fn pid(&self) -> Option<u32> { self.ic.lock().unwrap().child.as_ref().map(|c| c.1.pid) }
     /// Süreci bırakır; bekleyen ve sonraki istekler en güncel baytlarla açılan temiz bir süreçte yapılır.
     pub fn kill(&self) { self.restart(&mut self.ic.lock().unwrap()) }
@@ -306,3 +332,65 @@ impl Motor {
     pub fn close(&self) { let mut i = self.ic.lock().unwrap(); i.closed = true; Self::drop_child(&mut i); Self::reject_all(&mut i, &Hata { code: "CLOSED", message: "Belge kapatıldı.".into() }) }
 }
 impl Drop for Motor { fn drop(&mut self) { if let Ok(i) = self.ic.get_mut() { Self::drop_child(i) } } }
+#[cfg(test)]
+mod tests {
+    use super::*;
+    /// Verilen kodla hemen kapanan süreç.
+    fn dying(code: i32) -> Yardimci {
+        let (tx, rx) = channel();
+        let (exe, flag) = if cfg!(windows) { ("cmd", "/c") } else { ("sh", "-c") };
+        let surec = Surec::start(exe.as_ref(), &[flag.as_ref(), format!("exit {code}").as_ref()], false, move |o| { let _ = tx.send(o); }).unwrap();
+        Yardimci { surec, rx: Mutex::new(rx), dead: AtomicBool::new(false) }
+    }
+    #[test]
+    fn helper_tells_when_memory_ran_out() {
+        for (exit, code, message) in [(EXIT_MEMORY, "MEMORY", NO_MEMORY), (70, "KAPANDI", "Bu sayfada okuma beklenmedik şekilde durdu.")] {
+            let h = dying(exit);
+            let e = h.call("scanRun", dizi![], |_| {}, |_| {}).err().unwrap();
+            assert_eq!((e.code, &e.message[..], h.dead()), (code, message, true));
+        }
+    }
+    #[test]
+    fn lost_work_says_what_to_do() {
+        let t = |why, op| lost(why, op).message;
+        assert!(["open", "apply"].iter().all(|op| t("MEMORY", op).ends_with("Diğer programları kapatıp yeniden dene.")));
+        assert!(["MEMORY", "CRASHED", "TIMEOUT"].iter().all(|why| t(why, "apply").contains("Belgen ve önceki değişikliklerin duruyor.")));
+    }
+    struct Sessiz;
+    impl Pencere for Sessiz {
+        fn ask(&self, _: &crate::pencere::Soru) -> usize { 0 }
+        fn pick(&self, _: &crate::pencere::Secim) -> Vec<PathBuf> { vec![] }
+        fn save(&self, _: &str, _: Option<(&str, &str)>) -> Option<PathBuf> { None }
+        fn send(&self, _: &str, _: &Value) {}
+        fn open_path(&self, _: &std::path::Path) -> bool { false }
+        fn open_url(&self, _: &str) -> bool { false }
+        fn show_in_folder(&self, _: &std::path::Path) {}
+        fn clipboard(&self) -> crate::pencere::Pano { crate::pencere::Pano::Bos }
+        fn copy_image(&self, _: usize, _: usize, _: Vec<u8>) -> Sonuc<()> { Ok(()) }
+        fn web_pdf(&self, _: &crate::pencere::Hedef, _: crate::pencere::WebSecenek) -> Sonuc<Vec<u8>> { hata("yok") }
+        fn print(&self, _: &Arc<crate::belge::Belge>) -> Sonuc<()> { Ok(()) }
+        fn full_screen(&self, _: bool) {}
+        fn theme(&self, _: bool) {}
+        fn close(&self) {}
+        fn quit(&self) {}
+    }
+    /// Son kullanılan belge uzun, arkadaki kısa bekler; tarama sürerken ikisi de çabuk bırakılır. İç içe iki taramada biri bitince süre uzamaz.
+    #[test]
+    fn idle_time_depends_on_use_and_scanning() {
+        let p = PathBuf::new;
+        let o = Ortam::new(p(), p(), p(), p(), p(), "0", true, Arc::new(Sessiz));
+        o.son.store(7, Ordering::Relaxed);
+        let now = || (o.patience(7), o.patience(8));
+        assert_eq!(now(), (IDLE, IDLE_BACK));
+        let a = o.thrift();
+        let b = o.thrift();
+        assert_eq!(now(), (IDLE_SCAN, IDLE_SCAN));
+        drop(a);
+        assert_eq!(now(), (IDLE_SCAN, IDLE_SCAN));
+        drop(b);
+        assert_eq!(now(), (IDLE, IDLE_BACK));
+        // Hata ile yarıda kalan tarama da süreyi eski hâline döndürür.
+        let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| { let _az = o.thrift(); std::panic::resume_unwind(Box::new(())) }));
+        assert_eq!(now(), (IDLE, IDLE_BACK));
+    }
+}

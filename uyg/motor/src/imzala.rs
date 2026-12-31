@@ -131,7 +131,9 @@ pub fn add(pdf: &[u8], a: &Agac, new: Nesneler, touched: &BTreeSet<ObjectId>) ->
     let next = new.len() + 1;
     let mut list: Vec<(u32, u16, Vec<u8>)> = touched.iter().map(|id| { let mut b = vec![]; write(&a.d.objects[id], &mut b); (id.0, id.1, b) }).chain(new.into_list().into_iter().map(|(i, b)| (i as u32, 0, b))).collect();
     list.sort_by_key(|x| x.0);
-    let mut out = pdf.to_vec();
+    // Yer baştan ayrılır; büyürken belge kadar boş yer ayrılmasın.
+    let mut out = Vec::with_capacity(pdf.len() + list.iter().map(|x| x.2.len() + 96).sum::<usize>() + 4096);
+    out.extend_from_slice(pdf);
     if out.last() != Some(&10) { out.push(10) }
     let mut entries = vec![];
     for (i, g, b) in list { entries.push((i, g, out.len())); out.extend(format!("{i} {g} obj\n").bytes()); out.extend(b); out.extend(b"\nendobj\n") }

@@ -2558,6 +2558,7 @@ dependencies = [
  "libloading 0.8.9",
  "lopdf",
  "md-5",
+ "medpdf-cekirdek",
  "memchr",
  "p256",
  "p384",

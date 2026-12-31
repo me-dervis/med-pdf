@@ -7,6 +7,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use std::io::{self, BufReader, Read, Write};
 use std::path::Path;
+use std::sync::Arc;
 
 /// Çıkış kodları: beklenmeyen hata ve belleğin yetmemesi.
 pub const EXIT_BROKEN: i32 = 70;
@@ -22,7 +23,7 @@ pub fn read(r: &mut impl Read) -> io::Result<(Vec<u8>, Vec<Vec<u8>>)> {
     let head = block(r, n)?;
     Ok((head, sizes.into_iter().map(|s| block(r, s)).collect::<io::Result<_>>()?))
 }
-pub fn write(w: &mut impl Write, head: &[u8], parts: &[Vec<u8>]) -> io::Result<()> {
+pub fn write(w: &mut impl Write, head: &[u8], parts: &[Arc<Vec<u8>>]) -> io::Result<()> {
     w.write_all(&(head.len() as u32).to_le_bytes())?;
     w.write_all(&(parts.len() as u32).to_le_bytes())?;
     for p in parts { w.write_all(&(p.len() as u64).to_le_bytes())? }
@@ -53,7 +54,7 @@ pub fn jobs(lib: &Path) -> i32 {
     #[derive(Deserialize)]
     struct Job { op: String, #[serde(default)] args: Vec<Value> }
     // Alıcı gittiyse işin anlamı kalmaz.
-    let send = |v: Value, parts: Vec<Vec<u8>>| if write(&mut io::stdout().lock(), v.to_string().as_bytes(), &parts).is_err() { std::process::exit(0) };
+    let send = |v: Value, parts: Vec<Arc<Vec<u8>>>| if write(&mut io::stdout().lock(), v.to_string().as_bytes(), &parts).is_err() { std::process::exit(0) };
     let env = crate::isler::Env { m, send: &send };
     while let Ok((head, parts)) = read(&mut input) {
         let Ok(q) = serde_json::from_slice::<Job>(&head) else { return EXIT_BROKEN };

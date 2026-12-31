@@ -13,7 +13,7 @@ use std::sync::Arc;
 use unicode_normalization::UnicodeNormalization;
 
 /// Ana sürece giden ara iletiler: ilerleme ve okunan sayfalar.
-pub struct Env<'a> { pub m: &'static Api, pub send: &'a dyn Fn(Value, Vec<Vec<u8>>) }
+pub struct Env<'a> { pub m: &'static Api, pub send: &'a dyn Fn(Value, Vec<Arc<Vec<u8>>>) }
 impl Env<'_> {
     pub fn progress(&self, text: &str, percent: f64) { (self.send)(json!({ "progress": { "text": text, "percent": percent } }), vec![]) }
     pub fn page(&self, i: usize, at: usize, all: usize) { self.progress(&format!("{}. sayfa", i + 1), 100.0 * at as f64 / all as f64) }

@@ -11,6 +11,21 @@ const fileSize = (n: number): string => {
   return `${v.toLocaleString('tr', { maximumFractionDigits: v < 10 && unit !== 'bayt' ? 1 : 0 })} ${unit}`
 }
 
+export interface Question { title: string; text: string; yes: string; no?: string; danger?: boolean }
+/** Uygulamanın kendi onay penceresi. İlk odak güvenli düğmededir: yazarken basılan Enter değişikliği onaylamaz. */
+export function ConfirmDialog({ ask, onAnswer }: { ask: Question; onAnswer(ok: boolean): void }) {
+  return (
+    <Modal onClose={() => onAnswer(false)} className="confirm" alert>
+      <h2>{ask.title}</h2>
+      <p>{ask.text}</p>
+      <div className="actions">
+        <button type="button" className={ask.no ? 'button primary' : 'button quiet'} autoFocus onClick={() => onAnswer(false)}>{ask.no ?? 'Vazgeç'}</button>
+        <button type="button" className={ask.danger ? 'button danger' : 'button'} onClick={() => onAnswer(true)}>{ask.yes}</button>
+      </div>
+    </Modal>
+  )
+}
+
 export function PropertiesDialog({ doc, page, onClose }: { doc: DocState; page: number; onClose(): void }) {
   const [p, setP] = useState<(Properties & { size: number }) | null>(null)
   const [error, setError] = useState('')

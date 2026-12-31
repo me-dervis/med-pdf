@@ -68,7 +68,7 @@ api! {
     FPDFPage_InsertObject(H, H); FPDFPage_GenerateContent(H) -> c_int; FPDFPageObj_NewImageObj(H) -> H; FPDFImageObj_SetMatrix(H, f64, f64, f64, f64, f64, f64) -> c_int; EPDFImageObj_SetPng(*mut H, c_int, H, *const u8, usize) -> c_int;
     FPDF_GetMetaText(H, *const c_char, *mut u16, c_ulong) -> c_ulong; FPDF_GetFileVersion(H, *mut c_int) -> c_int; FPDF_GetDocPermissions(H) -> c_ulong; FPDFCatalog_IsTagged(H) -> c_int;
     EPDF_IsEncrypted(H) -> c_int; EPDF_IsOwnerUnlocked(H) -> c_int; EPDF_RemoveEncryption(H) -> c_int; EPDF_SetEncryption(H, *const c_char, *const c_char, c_ulong) -> c_int;
-    FPDFBitmap_Create(c_int, c_int, c_int) -> H; FPDFBitmap_FillRect(H, c_int, c_int, c_int, c_int, c_ulong) -> c_int; FPDFBitmap_GetBuffer(H) -> *mut u8; FPDFBitmap_Destroy(H);
+    FPDFBitmap_CreateEx(c_int, c_int, c_int, *mut u8, c_int) -> H; FPDFBitmap_FillRect(H, c_int, c_int, c_int, c_int, c_ulong) -> c_int; FPDFBitmap_GetBuffer(H) -> *mut u8; FPDFBitmap_Destroy(H);
     FPDF_RenderPageBitmap(H, H, c_int, c_int, c_int, c_int, c_int, c_int);
     FPDFText_LoadPage(H) -> H; FPDFText_ClosePage(H); FPDFText_CountChars(H) -> c_int; FPDFText_GetUnicode(H, c_int) -> u32; FPDFText_GetLooseCharBox(H, c_int, *mut f32) -> c_int;
     FPDFText_GetCharBox(H, c_int, *mut f64, *mut f64, *mut f64, *mut f64) -> c_int; FPDFText_GetCharOrigin(H, c_int, *mut f64, *mut f64) -> c_int; FPDFText_GetMatrix(H, c_int, *mut f32) -> c_int;
@@ -81,7 +81,7 @@ api! {
     FPDFDest_GetLocationInPage(H, *mut c_int, *mut c_int, *mut c_int, *mut f32, *mut f32, *mut f32) -> c_int; FPDFDest_GetView(H, *mut c_ulong, *mut f32) -> c_ulong; EPDFDest_CreateView(H, c_ulong, *const f32, c_ulong) -> H;
     FPDFDoc_GetAttachmentCount(H) -> c_int; FPDFDoc_GetAttachment(H, c_int) -> H; FPDFDoc_AddAttachment(H, *const u16) -> H; FPDFDoc_DeleteAttachment(H, c_int) -> c_int;
     FPDFAttachment_GetName(H, *mut u16, c_ulong) -> c_ulong; FPDFAttachment_GetFile(H, *mut u8, c_ulong, *mut c_ulong) -> c_int; FPDFAttachment_SetFile(H, H, *const u8, c_ulong) -> c_int;
-    FPDFPage_GetAnnotCount(H) -> c_int; FPDFPage_GetAnnot(H, c_int) -> H; FPDFPage_CloseAnnot(H); FPDFAnnot_GetSubtype(H) -> c_int; FPDFAnnot_GetFileAttachment(H) -> H;
+    EPDFPage_GetAnnotCountRaw(H, c_int) -> c_int; EPDFPage_GetAnnotRaw(H, c_int, c_int) -> H; FPDFPage_GetAnnotCount(H) -> c_int; FPDFPage_GetAnnot(H, c_int) -> H; FPDFPage_CloseAnnot(H); FPDFAnnot_GetSubtype(H) -> c_int; FPDFAnnot_GetFileAttachment(H) -> H;
     FPDF_GetSignatureCount(H) -> c_int; FPDF_GetSignatureObject(H, c_int) -> H; FPDFSignatureObj_GetByteRange(H, *mut c_int, c_ulong) -> c_ulong; FPDFSignatureObj_GetContents(H, *mut u8, c_ulong) -> c_ulong;
     FPDFSignatureObj_GetSubFilter(H, *mut u8, c_ulong) -> c_ulong; FPDFSignatureObj_GetReason(H, *mut u16, c_ulong) -> c_ulong; FPDFSignatureObj_GetTime(H, *mut u8, c_ulong) -> c_ulong; FPDFSignatureObj_GetDocMDPPermission(H) -> u32;
     FPDF_SaveAsCopy(H, *mut FileWrite, c_ulong) -> c_int;

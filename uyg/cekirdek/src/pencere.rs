@@ -41,4 +41,6 @@ pub trait Pencere: Send + Sync {
     fn decode(&self, _bytes: &[u8]) -> Option<Vec<u8>> { None }
     /// Penceredeki odaklı alanı bırakır; yazılan son değer belgeye geçer.
     fn blur(&self) {}
+    /// Açık yazı kutusundaki yazıyı arayüz belgeye işler; `false`, kullanıcı “Yazıya dön” dedi demektir. Arayüz takılmışsa beklenmez.
+    fn written(&self) -> bool { true }
 }

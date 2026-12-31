@@ -9,7 +9,7 @@ use crate::tel::Bytes;
 use serde::Deserialize;
 use serde_json::json;
 use std::cell::RefCell;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -22,7 +22,9 @@ unsafe extern "C" { fn tess_dil(lang: *const c_char, data: *const c_char, size: 
 
 /// Okunan belgenin baytları; bütün kopyalar aynısını kullanır.
 static DATA: Mutex<Option<Arc<Vec<u8>>>> = Mutex::new(None);
-fn d<'a>(p: *const c_void) -> &'a Belge { unsafe { &*(p as *const Belge) } }
+/// Açık belge ve düzeltilecek sayfaların açısı.
+struct Acik(Belge, RefCell<HashMap<i32, f64>>);
+fn d<'a>(p: *const c_void) -> &'a Belge { unsafe { &(*(p as *const Acik)).0 } }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pdf_yukle(path: *const u16) -> *const c_void { unsafe {
     let n = (0..).take_while(|i| *path.add(*i) != 0).count();
@@ -31,33 +33,31 @@ unsafe extern "C" fn pdf_yukle(path: *const u16) -> *const c_void { unsafe {
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pdf_ac(m: *const c_void, _: *const u8, _: usize, password: *const c_char, _: bool) -> *mut c_void { unsafe {
     let Some(b) = DATA.lock().unwrap().clone() else { return std::ptr::null_mut() };
-    Belge::open(&*(m as *const Api), b, &CStr::from_ptr(password).to_string_lossy()).map_or(std::ptr::null_mut(), |d| Box::into_raw(Box::new(d)) as _)
+    Belge::open(&*(m as *const Api), b, &CStr::from_ptr(password).to_string_lossy()).map_or(std::ptr::null_mut(), |d| Box::into_raw(Box::new(Acik(d, RefCell::default()))) as _)
 } }
 #[unsafe(no_mangle)]
-unsafe extern "C" fn pdf_kapat(p: *mut c_void) { drop(unsafe { Box::from_raw(p as *mut Belge) }) }
+unsafe extern "C" fn pdf_kapat(p: *mut c_void) { drop(unsafe { Box::from_raw(p as *mut Acik) }) }
 #[unsafe(no_mangle)]
 extern "C" fn pdf_okunan(p: *const c_void) -> f64 { d(p).held() as f64 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pdf_boy(p: *const c_void, page: i32, w: *mut f64, h: *mut f64) -> bool { d(p).with_page(page as usize, |x| { let s = d(p).size_of(x); unsafe { *w = s.0; *h = s.1 } Ok(()) }).is_ok() }
-/// Eğri taranmış sayfayı ortası çevresinde düzeltir.
+/// Sayfa çizilirken düzeltilir. Belgeye yazılmaz: PDFium bir sayfayı yazarken bütün belgeyi belleğe alır.
 #[unsafe(no_mangle)]
-extern "C" fn pdf_dondur(p: *const c_void, page: i32, angle: f64) -> bool {
-    let d = d(p);
-    d.with_page(page as usize, |x| unsafe {
+unsafe extern "C" fn pdf_dondur(p: *const c_void, page: i32, angle: f64) -> bool { unsafe { &*(p as *const Acik) }.1.borrow_mut().insert(page, angle); true }
+/// Eğri taranmış sayfayı ortası çevresinde düzeltir.
+fn turn(d: &Belge, x: H, angle: f64) {
+    unsafe {
         let (m, (w, h), mut cx, mut cy) = (d.m, d.size_of(x), 0.0, 0.0);
         let k = |v: f64| round(v * 100.0) as i32;
         (m.FPDF_DeviceToPage)(x, 0, 0, k(w), k(h), 0, k(w / 2.0), k(h / 2.0), &mut cx, &mut cy);
         let a = -angle * std::f64::consts::PI / 180.0;
         let (c, n) = (a.cos(), a.sin());
         for i in 0..(m.FPDFPage_CountObjects)(x) { (m.FPDFPageObj_Transform)((m.FPDFPage_GetObject)(x, i), c, n, -n, c, cx - cx * c + cy * n, cy - cx * n - cy * c) }
-        if (m.FPDFPage_GenerateContent)(x) != 0 { Ok(()) } else { fail("Sayfa güncellenemedi.") }
-    }).is_ok()
+    }
 }
 #[unsafe(no_mangle)]
 unsafe extern "C" fn pdf_ciz(p: *const c_void, page: i32, scale: f64, bare: bool, at: extern "C" fn(*mut c_void, i32, i32) -> *mut u8, to: *mut c_void) -> bool {
-    let Ok(b) = d(p).render(page as usize, scale, View { printing: true, bare, ..Default::default() }) else { return false };
-    unsafe { std::ptr::copy_nonoverlapping(b.data.as_ptr(), at(to, b.width, b.height), b.data.len()) }
-    true
+    unsafe { d(p).paint(page as usize, scale, View { printing: true, bare, ..Default::default() }, |x| if let Some(a) = (*(p as *const Acik)).1.borrow().get(&page) { turn(d(p), x, *a) }, |w, h| at(to, w, h)).is_ok() }
 }
 
 // --- Harf ölçüleri
@@ -162,7 +162,7 @@ pub fn scan_run(env: &Env, kind: i32, tasks: Vec<Task>) -> R<()> {
             let e: *mut Olay = unsafe { okuma::oturum_al(o.0, at.as_mut_ptr()) };
             if e.is_null() { std::thread::sleep(Duration::from_millis(5)); continue }
             let part = |p: usize, n: usize| if n == 0 { vec![] } else { unsafe { std::slice::from_raw_parts(p as *const u8, n) }.to_vec() };
-            let parts = vec![part(at[2], at[3]), part(at[4], at[5])];
+            let parts = vec![Arc::new(part(at[2], at[3])), Arc::new(part(at[4], at[5]))];
             unsafe { okuma::oturum_birak(e) }
             if at[1] != 0 { left -= 1 }
             (env.send)(json!({ "reply": { "page": at[0], "state": at[1], "data": { "$b": 0 }, "picture": { "$b": 1 } } }), parts);

@@ -53,9 +53,15 @@ test('sertifika dosyasıyla imzalar, kaydeder ve doğrular', async () => {
   await page.getByText('Kurumdan geçerli bir yanıt alınamadı.').waitFor()
   await button('Kapat', true).click()
   await page.screenshot({ path: `${shots}/imzali-koyu.png` })
-  await page.evaluate(() => { window.confirm = () => true })
   await button('Sayfa 2', true).click()
   await button('2. sayfayı sağa döndür').click()
+  // Onay uygulamanın kendi penceresinde sorulur; vazgeçilince belge değişmez.
+  const ask = page.getByRole('alertdialog', { name: 'Bu belge imzalı' })
+  await ask.getByRole('button', { name: 'Vazgeç' }).click()
+  await ask.waitFor({ state: 'detached' })
+  await button(/İmza sağlam/).waitFor()
+  await button('2. sayfayı sağa döndür').click()
+  await ask.getByRole('button', { name: 'Yine de değiştir' }).click()
   await button('İmzadan sonra değiştirilmiş').waitFor()
 })
 

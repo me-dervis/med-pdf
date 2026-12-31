@@ -174,9 +174,15 @@ fn forms(a: &mut Agac, layer: &[u8], touched: &mut BTreeSet<ObjectId>) -> Option
     }
     Some(out.into_iter().map(|c| (c.0 + by, c.1)).collect())
 }
+/// Resimlerin baytları gerekmez; değişmeyen nesneler yeniden yazılmaz.
+fn bare(id: ObjectId, o: &mut Object) -> Option<(ObjectId, Object)> {
+    if let Object::Stream(s) = o && s.dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|t| t == b"Image") { s.content = vec![] }
+    Some((id, o.clone()))
+}
 /// Sonuna yazılacak belge. Şifreli olanın içeriği çözülmüş gelir; anahtarı değiştirecek bir eksiği varsa yanıt boştur.
 fn grab(pdf: &[u8], password: &str, tag: &str) -> Option<Agac> {
-    let mut d = if password.is_empty() { Document::load_mem(pdf) } else { Document::load_mem_with_password(pdf, password) }.ok().filter(|d| d.catalog().is_ok() && !d.trailer.has(b"Encrypt"))?;
+    let how = lopdf::LoadOptions { password: (!password.is_empty()).then(|| password.into()), filter: Some(bare), ..Default::default() };
+    let mut d = Document::load_mem_with_options(pdf, how).ok().filter(|d| d.catalog().is_ok() && !d.trailer.has(b"Encrypt"))?;
     if let Some(s) = &d.encryption_state { d.trailer.get(b"ID").ok()?; let id = s.encrypt_object_id()?; d.trailer.set("Encrypt", Object::Reference(id)) }
     tag.bytes().all(|c| c.is_ascii_alphanumeric()).then_some(Agac { d })
 }

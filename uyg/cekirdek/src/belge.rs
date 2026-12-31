@@ -37,7 +37,22 @@ thread_local! { static BILET: RefCell<Option<Bilet>> = const { RefCell::new(None
 /// İletinin geldiği anda alınan sıra; `f` içindeki ilk değişiklik onu kullanır.
 pub fn with_ticket<T>(b: Option<Bilet>, f: impl FnOnce() -> T) -> T { BILET.set(b); let r = f(); BILET.set(None); r }
 
-struct Ic { name: String, path: Option<PathBuf>, undo: Vec<Surum>, redo: Vec<Surum>, info: Value, revision: u64, dirty: bool, disk: String, evidence: Deger }
+/// Geçmişteki sürüm, listede kendinden sonra gelen (en sondaki için güncel) sürüme göre tutulur; yalnız ona bakılarak açılabilir.
+enum Tutulan { Tam(Bayt), /** Komşunun ilk bu kadar baytı. */ Bas(usize), /** Komşunun sonuna eklenecek baytlar. */ Ek(Vec<u8>) }
+struct Adim { t: Tutulan, password: String }
+impl Adim {
+    /// Motorun sözüne güvenilmez: baytlar karşılaştırılır, uymuyorsa sürümün tamamı tutulur.
+    fn new(v: Surum, next: &[u8]) -> Adim {
+        let t = if next.starts_with(&v.bytes) { Tutulan::Bas(v.bytes.len()) } else if let Some(e) = v.bytes.strip_prefix(next) { Tutulan::Ek(e.to_vec()) } else { Tutulan::Tam(v.bytes) };
+        Adim { t, password: v.password }
+    }
+    fn open(&self, next: &[u8]) -> Surum {
+        let bytes = match &self.t { Tutulan::Tam(b) => b.clone(), Tutulan::Bas(n) => Arc::new(next[..*n].to_vec()), Tutulan::Ek(e) => Arc::new([next, e].concat()) };
+        Surum { bytes, password: self.password.clone() }
+    }
+    fn held(&self) -> usize { match &self.t { Tutulan::Tam(b) => b.len(), Tutulan::Bas(_) => 0, Tutulan::Ek(e) => e.len() } }
+}
+struct Ic { name: String, path: Option<PathBuf>, undo: Vec<Adim>, redo: Vec<Adim>, info: Value, revision: u64, dirty: bool, disk: String, evidence: Deger }
 pub struct Belge { pub id: String, pub motor: Arc<Motor>, pub sira: Arc<Sira>, ort: Arc<Ortam>, kurtarma: Option<Arc<Kurtarma>>, ic: Mutex<Ic> }
 #[derive(Clone, Copy, Deserialize)]
 pub struct Boy { pub width: f64, pub height: f64 }
@@ -85,17 +100,18 @@ impl Belge {
         f()
     }
     fn done(&self, before: Surum) -> Sonuc<Value> {
+        let before = Adim::new(before, &self.version().bytes);
         {
             let mut i = self.i();
             i.redo.clear();
-            Self::remember(&mut i, before);
+            Self::remember(&mut i.undo, before);
         }
         self.changed()
     }
-    fn remember(i: &mut Ic, before: Surum) {
-        i.undo.push(before);
-        let mut total: usize = i.undo.iter().map(|b| b.bytes.len()).sum();
-        while i.undo.len() > 1 && (i.undo.len() > UNDO_STEPS || total > UNDO_BYTES) { total -= i.undo.remove(0).bytes.len() }
+    fn remember(undo: &mut Vec<Adim>, before: Adim) {
+        undo.push(before);
+        let mut total: usize = undo.iter().map(Adim::held).sum();
+        while undo.len() > 1 && (undo.len() > UNDO_STEPS || total > UNDO_BYTES) { total -= undo.remove(0).held() }
     }
     fn changed(&self) -> Sonuc<Value> {
         { let mut i = self.i(); i.dirty = true; i.revision += 1 }
@@ -119,7 +135,7 @@ impl Belge {
             let r = self.motor.apply(dizi![e, full]).and_then(|r| Ok((assemble(&before.bytes, &r)?, r.get("info").v)));
             // Yarım kalmış değişiklik motorda kalmasın.
             let (bytes, info) = r.inspect_err(|_| self.motor.kill())?;
-            self.set(Surum { bytes, password: before.password.clone() });
+            self.motor.accept(Surum { bytes, password: before.password.clone() });
             self.i().info = info;
             self.done(before)
         })
@@ -134,19 +150,21 @@ impl Belge {
     }
     pub fn undo(&self) -> Sonuc<Value> {
         self.exclusive(|| {
-            let Some(prev) = self.i().undo.last().cloned() else { return Ok(self.state()) };
             let now = self.version();
+            let Some(prev) = self.i().undo.last().map(|a| a.open(&now.bytes)) else { return Ok(self.state()) };
             self.go_to(prev)?;
+            let now = Adim::new(now, &self.version().bytes);
             { let mut i = self.i(); i.undo.pop(); i.redo.push(now) }
             self.changed()
         })
     }
     pub fn redo(&self) -> Sonuc<Value> {
         self.exclusive(|| {
-            let Some(next) = self.i().redo.last().cloned() else { return Ok(self.state()) };
             let now = self.version();
+            let Some(next) = self.i().redo.last().map(|a| a.open(&now.bytes)) else { return Ok(self.state()) };
             self.go_to(next)?;
-            { let mut i = self.i(); i.redo.pop(); Self::remember(&mut i, now) }
+            let now = Adim::new(now, &self.version().bytes);
+            { let mut i = self.i(); i.redo.pop(); Self::remember(&mut i.undo, now) }
             self.changed()
         })
     }
@@ -234,3 +252,60 @@ impl Belge {
 }
 /// Şifre istenen belgenin hatası mı.
 pub fn wants_password(e: &Hata) -> bool { e.code == "PASSWORD" }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn held(l: &[Adim]) -> usize { l.iter().map(Adim::held).sum() }
+    /// `done`, `undo` ve `redo` ile aynı sırayla; `all` her sürümün tam kopyasını tutan eski yöntemdir.
+    #[test]
+    fn history_returns_the_same_bytes() {
+        for seed in 1..=100u64 {
+            let mut x = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+            let mut rnd = |n: usize| { x ^= x << 13; x ^= x >> 7; x ^= x << 17; (x >> 33) as usize % n };
+            let mut now = Surum { bytes: Arc::new((0..500).map(|_| rnd(256) as u8).collect()), password: String::new() };
+            let (mut all, mut at) = (vec![now.clone()], 0);
+            let (mut undo, mut redo): (Vec<Adim>, Vec<Adim>) = Default::default();
+            // Yineleme için ayrı sınır gerekmez: en çok, geri almanın tuttuğu kadar ve bir belge boyu yer tutar.
+            let (mut kinds, mut most) = ([0; 3], 0);
+            for step in 0..200 {
+                match rnd(5) {
+                    0 | 1 => if let Some(v) = undo.last().map(|a| a.open(&now.bytes)) {
+                        let old = std::mem::replace(&mut now, v);
+                        undo.pop(); redo.push(Adim::new(old, &now.bytes)); at -= 1;
+                    },
+                    2 => if let Some(v) = redo.last().map(|a| a.open(&now.bytes)) {
+                        let old = std::mem::replace(&mut now, v);
+                        redo.pop(); Belge::remember(&mut undo, Adim::new(old, &now.bytes)); at += 1;
+                    },
+                    _ => {
+                        let mut b = now.bytes.to_vec();
+                        let password = if rnd(8) == 0 { step.to_string() } else { now.password.clone() };
+                        // Ek, baştan yazım, tek bayt fark, kısalma, aynı baytlar.
+                        match rnd(8) { 0 => b = (0..rnd(900)).map(|_| rnd(256) as u8).collect(), 1 if !b.is_empty() => { let n = rnd(b.len()); b[n] ^= 1 }, 2 => b.truncate(rnd(b.len() + 1)), 3 => {}, _ => b.extend((0..rnd(200)).map(|_| rnd(256) as u8)) }
+                        let old = std::mem::replace(&mut now, Surum { bytes: Arc::new(b), password });
+                        redo.clear(); Belge::remember(&mut undo, Adim::new(old, &now.bytes));
+                        all.truncate(at + 1); all.push(now.clone()); at += 1;
+                    }
+                }
+                assert!((&now.bytes, &now.password) == (&all[at].bytes, &all[at].password), "dizi {seed}, adım {step}");
+                if redo.is_empty() { most = held(&undo) + now.bytes.len() }
+                assert!(undo.len() <= UNDO_STEPS && held(&redo) <= most, "dizi {seed}, adım {step}");
+                assert_eq!(redo.len(), all.len() - 1 - at);
+                undo.iter().chain(&redo).for_each(|a| kinds[match a.t { Tutulan::Tam(_) => 0, Tutulan::Bas(_) => 1, Tutulan::Ek(_) => 2 }] += 1);
+            }
+            assert!(kinds.iter().all(|n| *n > 0));
+        }
+    }
+    #[test]
+    fn limit_counts_only_what_is_held() {
+        let b: Bayt = Arc::new(vec![0; 100 << 20]);
+        let add = |l: &mut Vec<Adim>, t| Belge::remember(l, Adim { t, password: String::new() });
+        let mut l = vec![];
+        for _ in 0..9 { add(&mut l, Tutulan::Bas(b.len())) }
+        for _ in 0..3 { add(&mut l, Tutulan::Tam(b.clone())) }
+        assert_eq!((l.len(), held(&l)), (12, UNDO_BYTES));
+        add(&mut l, Tutulan::Ek(vec![0]));
+        assert_eq!((l.len(), held(&l)), (3, (200 << 20) + 1));
+    }
+}

@@ -346,11 +346,13 @@ pub fn layer(lines: &[Dizi], dpi: f64) -> Vec<Katman> {
         }
         let b = l.baseline;
         let slope = if b.x1 > b.x0 { (b.y1 - b.y0) as f64 / (b.x1 - b.x0) as f64 } else { 0.0 };
-        let high = l.words.iter().map(|w| w.box_.y1).max().unwrap_or(0) - l.words.iter().map(|w| w.box_.y0).min().unwrap_or(0);
+        // Eğri satırın iki ucu arasındaki yükseklik farkı yazı boyuna katılmaz; yoksa harfler komşu satırlara taşar.
+        let off = |q: &Kutu| slope * ((q.x0 + q.x1) as f64 / 2.0 - b.x0 as f64);
+        let high = (l.words.iter().map(|w| w.box_.y1 as f64 - off(&w.box_)).fold(f64::MIN, f64::max) - l.words.iter().map(|w| w.box_.y0 as f64 - off(&w.box_)).fold(f64::MAX, f64::min)).max(0.0);
         for (text, conf, q) in whole {
             if conf < 20.0 { continue }
-            let y = b.y0 as f64 + slope * ((q.x0 + q.x1) as f64 / 2.0 - b.x0 as f64);
-            out.push(Katman { text: text + " ", conf, x: q.x0 as f64 * k, y: y * k, width: (q.x1 - q.x0) as f64 * k * 1.02, size: (high as f64 * k / 1.05).max(3.0) });
+            let y = b.y0 as f64 + off(&q);
+            out.push(Katman { text: text + " ", conf, x: q.x0 as f64 * k, y: y * k, width: (q.x1 - q.x0) as f64 * k * 1.02, size: (high * k / 1.05).max(3.0) });
         }
     }
     out

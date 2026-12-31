@@ -23,9 +23,9 @@ type Yazdirilan = (Arc<Belge>, bool);
 #[cfg(windows)]
 #[derive(Default)]
 pub struct Gizli { pub veri: PathBuf, pub args: String, pub sayfa: Mutex<Option<Yazdirilan>> }
-pub struct Pencerem { pub h: AppHandle, #[cfg(windows)] pub gizli: Gizli, pub light: AtomicBool, pub quitting: AtomicBool, full: AtomicBool, big: AtomicBool, resim: Mutex<HashMap<u64, Bekleyen>>, sayac: AtomicU64 }
+pub struct Pencerem { pub h: AppHandle, #[cfg(windows)] pub gizli: Gizli, pub light: AtomicBool, pub quitting: AtomicBool, full: AtomicBool, big: AtomicBool, resim: Mutex<HashMap<u64, Bekleyen>>, yazi: Mutex<Option<(u64, Sender<Option<bool>>)>>, sayac: AtomicU64 }
 impl Pencerem {
-    pub fn new(h: AppHandle, #[cfg(windows)] gizli: Gizli, light: bool) -> Pencerem { Pencerem { h, #[cfg(windows)] gizli, light: light.into(), quitting: false.into(), full: false.into(), big: false.into(), resim: Mutex::default(), sayac: 1.into() } }
+    pub fn new(h: AppHandle, #[cfg(windows)] gizli: Gizli, light: bool) -> Pencerem { Pencerem { h, #[cfg(windows)] gizli, light: light.into(), quitting: false.into(), full: false.into(), big: false.into(), resim: Mutex::default(), yazi: Mutex::default(), sayac: 1.into() } }
     pub fn win(&self) -> Option<WebviewWindow> { self.h.get_webview_window(ANA) }
     /// Pencere kitinin ana iş parçacığında çalışması gereken işler.
     fn main<T: Send + 'static>(&self, f: impl FnOnce() -> T + Send + 'static) -> Option<T> { let (tx, rx) = channel(); self.h.run_on_main_thread(move || { let _ = tx.send(f()); }).ok()?; rx.recv().ok() }
@@ -47,6 +47,7 @@ impl Pencerem {
             "window:drag" => { let _ = w.start_dragging(); }
             "resim:al" => return Some(self.resim.lock().unwrap().get(&id()).map(|r| r.0.clone().into()).ok_or_else(|| "Resim yok.".into())),
             "resim:ver" => if let Some((_, tx)) = self.resim.lock().unwrap().remove(&id()) { let _ = tx.send(a.at(1).bytes().ok().map(|b| b.to_vec())); },
+            "window:leaving" => if let Some((n, tx)) = &*self.yazi.lock().unwrap() && *n == id() { let _ = tx.send(a.v[1].as_bool()); },
             #[cfg(feature = "sinama")]
             c if c.starts_with("deneme:") => return Some(crate::deneme::own(self, c, a)),
             _ => return None
@@ -198,6 +199,19 @@ impl Pencere for Pencerem {
     fn close(&self) { if let Some(w) = self.win() { let _ = w.close(); } }
     fn quit(&self) { let (h, me) = (self.h.clone(), &self.quitting); me.store(true, SeqCst); h.exit(0) }
     fn blur(&self) { if deneme::send("deneme:blur", &Value::Null) { std::thread::sleep(Duration::from_millis(150)); return } if let Some(w) = self.win() { let _ = w.eval("document.activeElement?.blur()"); std::thread::sleep(Duration::from_millis(80)) } }
+    fn written(&self) -> bool {
+        let id = self.sayac.fetch_add(1, SeqCst);
+        let (tx, rx) = channel();
+        *self.yazi.lock().unwrap() = Some((id, tx));
+        // Yanıt boşsa iş ya da soru sürüyordur: kullanıcı süresiz beklenir, ama arayüzün yaşadığı aralıklarla yeniden sorulur.
+        loop {
+            self.send("leaving", &json!(id));
+            match rx.recv_timeout(Duration::from_secs(3)) { Err(_) => return true, Ok(Some(ok)) => return ok, Ok(None) => {} }
+            if let Ok(Some(ok)) = rx.recv_timeout(Duration::from_millis(500)) { return ok }
+            // Soru simge durumundaki pencerede görünmez kalmasın.
+            if let Some(w) = self.win() && w.is_minimized().unwrap_or(false) { let _ = w.unminimize(); }
+        }
+    }
     fn decode(&self, b: &[u8]) -> Option<Vec<u8>> {
         let id = self.sayac.fetch_add(1, SeqCst);
         let (tx, rx) = channel();

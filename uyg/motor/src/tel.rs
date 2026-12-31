@@ -5,22 +5,28 @@ use crate::yaz::Color;
 use base64::{Engine, engine::general_purpose::STANDARD};
 use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use std::cell::RefCell;
+use std::sync::Arc;
 
 /// Süreçler arası iletide baytların durduğu yer: gelenler ve gidenler.
-type Parts = (Vec<Option<Vec<u8>>>, Vec<Vec<u8>>);
+type Parts = (Vec<Option<Vec<u8>>>, Vec<Arc<Vec<u8>>>);
 thread_local! { static PARTS: RefCell<Option<Parts>> = const { RefCell::new(None) }; }
 /// `f` içinde baytlar JSON'a yazılmaz; `{"$b": sıra}` ile ek olarak alınır ve verilir.
-pub fn with_parts<T>(parts: Vec<Vec<u8>>, f: impl FnOnce() -> T) -> (T, Vec<Vec<u8>>) {
+pub fn with_parts<T>(parts: Vec<Vec<u8>>, f: impl FnOnce() -> T) -> (T, Vec<Arc<Vec<u8>>>) {
     PARTS.set(Some((parts.into_iter().map(Some).collect(), vec![])));
     let r = f();
     (r, PARTS.take().unwrap_or_default().1)
+}
+/// Büyük yanıt: baytlar kopyalanmadan ek olur.
+pub fn part(b: impl Into<Arc<Vec<u8>>>) -> serde_json::Value {
+    let b = b.into();
+    match PARTS.with_borrow_mut(|p| p.as_mut().map(|p| { p.1.push(b.clone()); p.1.len() - 1 })) { Some(i) => serde_json::json!({ "$b": i }), None => STANDARD.encode(&b[..]).into() }
 }
 /// Dosya baytları: süreçler arası iletide ek, öteki yazılı biçimlerde base64.
 #[derive(Clone, Default, PartialEq)]
 pub struct Bytes(pub Vec<u8>);
 impl Serialize for Bytes {
     fn serialize<S: Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
-        let at = PARTS.with_borrow_mut(|p| p.as_mut().map(|p| { p.1.push(self.0.clone()); p.1.len() - 1 }));
+        let at = PARTS.with_borrow_mut(|p| p.as_mut().map(|p| { p.1.push(Arc::new(self.0.clone())); p.1.len() - 1 }));
         match at { Some(i) => { use serde::ser::SerializeMap; let mut m = s.serialize_map(Some(1))?; m.serialize_entry("$b", &i)?; m.end() } None => s.serialize_str(&STANDARD.encode(&self.0)) }
     }
 }
@@ -99,8 +105,8 @@ pub enum Edit {
     RemoveAt { page: usize, x: f64, y: f64, only: Only }, MoveAt { page: usize, x: f64, y: f64, dx: f64, dy: f64, scale: f64, angle: f64 },
     /// Düzenleme kipindeki kutu; `guard`, kutunun hâlâ aynı yerde olduğunu doğrular. `force`: sayfada korunamayan bir ayrıntı olsa da uygulanır.
     Block { page: usize, block: usize, guard: String, change: BlockChange, #[serde(default)] force: bool },
-    /// Taranmış sayfanın tanınan yazıları gerçek yazı olur; görüntüden silinir. `picture`: yazıları önceden silinmiş sayfa; yoksa motor kendi hazırlar.
-    Lift { page: usize, dpi: f64, words: Vec<LiftWord>, picture: Option<Bytes>, #[serde(default)] rules: Vec<LiftRule> },
+    /// Taranmış sayfanın tanınan yazıları gerçek yazı olur; görüntüden silinir. `picture`: yazıları önceden silinmiş sayfa; yoksa motor kendi hazırlar. `read`: `words` ile `rules` yerine, sırası gelince açılan `LiftPage` metni.
+    Lift { page: usize, dpi: f64, #[serde(default)] words: Vec<LiftWord>, picture: Option<Bytes>, #[serde(default)] rules: Vec<LiftRule>, #[serde(default)] read: Option<Bytes> },
     AddText { page: usize, x: f64, y: f64, width: f64, lines: Vec<Vec<EditRun>>, align: Align, #[serde(default)] force: bool },
     /// Tek adımda geri alınan birden çok değişiklik.
     Many { edits: Vec<Edit> },
@@ -179,6 +185,9 @@ pub struct LiftWord { pub text: String, pub x: f64, pub base: f64, pub ink: Rect
 /// Taranmış görüntüdeki tablo çizgisi: `at` yeri, `a` ile `b` iki ucu.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct LiftRule { pub down: bool, pub at: f64, pub a: f64, pub b: f64, pub thick: f64, pub color: Color }
+/// Tanıma sürecinin hazırladığı sayfa; öteki alanlarına burada bakılmaz.
+#[derive(Deserialize)]
+pub struct LiftPage { pub words: Vec<LiftWord>, #[serde(default)] pub rules: Vec<LiftRule> }
 /// Tıklanan yazı satırı.
 #[derive(Clone, Serialize)]
 pub struct TextLine { pub text: String, pub size: f64, pub color: Color, pub rect: Rect, pub bold: bool }

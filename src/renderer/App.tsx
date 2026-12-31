@@ -6,7 +6,7 @@ import { AppMenu, type MenuItem, type MenuList } from './AppMenu'
 import { EditContext, useEditSession } from './Editing'
 import { EditPanel } from './EditPanel'
 import { Attachments } from './Attachments'
-import { PreferencesDialog, PropertiesDialog } from './Dialogs'
+import { ConfirmDialog, PreferencesDialog, PropertiesDialog, type Question } from './Dialogs'
 import { Icon, Tool } from './icons'
 import { FIRST_MARKING, MarkOptions, type Marking, type SendEdit, setMemory } from './Marks'
 import { Modal } from './Modal'
@@ -90,6 +90,8 @@ export function App() {
   const starts = useRef(new Map<string, number>())
   const wishes = useRef<Settings | null>(null)
   wishes.current = settings
+  const open = useRef(docs)
+  open.current = docs
   const doc = docs.find((d) => d.id === active) ?? null
   const tech = (doc && techs[doc.id]) || NO_TECH
   const changeTech = useCallback((fn: (t: Tech) => Tech) => { if (active) setTechs((all) => ({ ...all, [active]: fn(all[active] ?? NO_TECH) })) }, [active])
@@ -112,6 +114,9 @@ export function App() {
     return () => clearTimeout(t)
   }, [notice])
 
+  const [question, setQuestion] = useState<Question & { answer(ok: boolean): void } | null>(null)
+  /** Yanıt gelene dek bekler. Aynı anda tek soru durur; yenisi gelirse öncekine “hayır” denmiş sayılır. */
+  const confirm = (q: Question): Promise<boolean> => new Promise((answer) => setQuestion((old) => { old?.answer(false); return { ...q, answer } }))
   // Sıraya giren işlemler, ekrandaki değil en güncel belge durumunu görmeli.
   const states = useRef(new Map<string, DocState>())
   const queue = useRef<Promise<void>>(Promise.resolve())
@@ -127,11 +132,17 @@ export function App() {
   const accept = useCallback((results: OpenResult[]) => {
     for (const r of results) {
       if (r.status === 'ok') {
-        if (!states.current.has(r.doc.id)) {
+        const added = !states.current.has(r.doc.id)
+        if (added) {
           starts.current.set(r.doc.id, r.page ?? 0)
           if (wishes.current) { setZoom(wishes.current.zoom); setLayout(wishes.current.layout) }
         }
-        put(r.doc); setActive(r.doc.id); if (r.doc.info.attachments.length) setClips(true) }
+        put(r.doc)
+        const show = (): void => { setActive(r.doc.id); if (r.doc.info.attachments.length) setClips(true) }
+        // Yarım kalan yazı varsa önce onun sorusu yanıtlanır; “Yazıya dön” denirse yeni belge sekmede bekler.
+        const w = session.writer.current
+        if (w) void w.commit().then((ok) => { if (ok) show(); else if (added) say(`${r.doc.name} yeni sekmede açıldı`) }); else show()
+      }
       else if (r.status === 'password') setLocked((l) => [...l.filter((x) => x.token !== r.token), r])
       else say(`${r.name} açılamadı. ${r.message}`, true)
     }
@@ -205,7 +216,7 @@ export function App() {
   // Sayfa numarasına bağlı işlemler beklemede başka sayfaya denk gelebilir; bu yüzden meşgulken başlatılmaz.
   const apply = async (d: DocState, e: Edit): Promise<DocState | null> => {
     if (d.info.signatures && !warned.current.has(d.id)) {
-      if (!window.confirm('Bu belge imzalı. Değiştirirsen imza geçersiz görünebilir. Devam edilsin mi?')) return null
+      if (!await confirm({ title: 'Bu belge imzalı', text: 'Değiştirirsen imza geçersiz görünebilir. Bu belge için bir daha sorulmaz.', yes: 'Yine de değiştir' })) return null
       warned.current.add(d.id)
     }
     return api.edit(d.id, e)
@@ -223,15 +234,18 @@ export function App() {
     if (ok && warning && !told.current.has(doc.id)) { told.current.add(doc.id); say(warning, true) }
     return ok
   }
+  /** Son yazının belgeye neden geçemediği; boşsa kullanıcı vazgeçmiştir. */
+  const refused = useRef('')
   const session = useEditSession(async (e) => {
     let ok = false
+    refused.current = ''
     await mutate(async (d) => {
       let next: DocState | null
       try { next = await apply(d, e) } catch (err) {
         const why = (err as Error).message
-        if (why !== SIDE_EFFECT && why !== NO_ROOM) throw err
-        if (!window.confirm(`${why} Yine de değiştirilsin mi?`)) return null
-        next = await apply(d, { ...e, force: true })
+        if (why !== SIDE_EFFECT && why !== NO_ROOM) { refused.current = why; throw err }
+        if (!await confirm(why === NO_ROOM ? { title: 'Yazı bu sayfaya sığmıyor', text: 'Yine de değiştirirsen alttaki bölümler sıkışacak ya da sayfanın dışında kalacak.', yes: 'Yine de değiştir', no: 'Yazıya dön' } : { title: 'Sayfanın görünümü değişecek', text: why, yes: 'Yine de değiştir' })) return null
+        try { next = await apply(d, { ...e, force: true }) } catch (e2) { refused.current = (e2 as Error).message; throw e2 }
       }
       ok = !!next
       return next
@@ -245,6 +259,7 @@ export function App() {
     return next
   }, false)
   const close = (id: string): Promise<void> => run(async () => {
+    if (id === active && !await parted()) return
     await queue.current
     // Araç, üzerinde çalıştığı belge kapanırsa yarıda kalır ve penceresi kilitlenir.
     if (working.current.has(id)) { document.querySelector<HTMLElement>('.tool-form .actions button')?.focus(); say('Bu belgede bir iş sürüyor. Bitince ya da durdurunca kapatabilirsin.', true); return }
@@ -253,15 +268,16 @@ export function App() {
     states.current.delete(id)
     scrolls.current.delete(id)
     starts.current.delete(id)
-    const i = docs.findIndex((d) => d.id === id)
-    const rest = docs.filter((d) => d.id !== id)
-    setDocs(rest)
+    // Beklerken başka belge açılmış ya da değişmiş olabilir; liste o anki hâlinden süzülür.
+    const i = open.current.findIndex((d) => d.id === id)
+    const rest = open.current.filter((d) => d.id !== id)
+    setDocs((all) => all.filter((d) => d.id !== id))
     // Kapanan belge için açılmış araç penceresi başka belgeye uygulanmasın.
     if (active === id) setTooling((t) => t?.step === 'form' && t.tool.free ? t : null)
-    if (active === id) setActive(rest[Math.min(i, rest.length - 1)]?.id ?? null)
+    setActive((a) => a === id ? rest[Math.min(i, rest.length - 1)]?.id ?? null : a)
   })
   const toggleBar = (): void => { localStorage.setItem(BAR, bar ? 'gizli' : 'acik'); setBar(!bar); setMarking({ ...marking, tool: null }) }
-  const startSign = (): void => { settle(); setEditing(false); setTurn(0); setReading(null); setMarking({ ...marking, tool: null }); setSigning({ step: 'setup' }) }
+  const startSign = (): void => settled(() => { setEditing(false); setTurn(0); setReading(null); setMarking({ ...marking, tool: null }); setSigning({ step: 'setup' }) })
   const openClip = (key: string): void => void (doc && run(async () => { const r = await api.openAttachment(doc.id, key); if (r) accept([r]) }))
   const attach = (): void => void mutate((d) => api.addAttachment(d.id))
   const step = useCallback((dir: 1 | -1) => setZoom(() =>
@@ -285,12 +301,12 @@ export function App() {
   }
   /** Okuma ve tam ekranda araçlar görünmez; açık kalan araç da bırakılır. */
   const switchMode = (next: typeof mode): void => {
-    if (!doc) return
-    settle()
-    setMarking((m) => ({ ...m, tool: null }))
-    setFinding(false)
-    setMode(mode === next ? 'normal' : next)
-    if (mode !== next) say('Çıkmak için Esc tuşuna bas')
+    if (doc) settled(() => {
+      setMarking((m) => ({ ...m, tool: null }))
+      setFinding(false)
+      setMode(mode === next ? 'normal' : next)
+      if (mode !== next) say('Çıkmak için Esc tuşuna bas')
+    })
   }
 
   const accepted = (r: ToolResult): void => {
@@ -311,7 +327,7 @@ export function App() {
     } catch (e) { return (e as Error).message } finally { setBusy(false); if (doc) working.current.delete(doc.id) }
   }
   const startTool = async (tool: ToolSpec, start: Values = {}, at = page): Promise<void> => {
-    settle()
+    if (!await settle()) return
     setMarking((m) => ({ ...m, tool: null }))
     setSigning(null)
     if (tool.local && !tool.pick) { setTooling(null); commands[tool.local](); return }
@@ -399,17 +415,23 @@ export function App() {
   }
 
   /** İmleç hâlâ bir alandaysa yazılan değer önce belgeye geçer. */
-  const settle = (): void => { void session.writer.current?.commit(); const el = document.activeElement as HTMLElement | null; if (el?.closest('.marks')) el.blur() }
+  const settle = (): Promise<boolean> => { const w = written(); const el = document.activeElement as HTMLElement | null; if (el?.closest('.marks')) el.blur(); return w }
+  /** Açık yazı kutusundaki yazı; `false`, kullanıcı “Yazıya dön” dedi ya da yazı işlenemedi demektir. */
+  const written = (): Promise<boolean> => session.writer.current?.commit() ?? Promise.resolve(true)
+  /** Kapanıştan önce: işlenemeyen yazı pencereyi kilitlemesin diye atılabilir. */
+  const parted = async (): Promise<boolean> => await settle() || (!!refused.current && await confirm({ title: 'Yazdığın yazı belgeye eklenemedi', text: refused.current, yes: 'Yazıyı atıp kapat', no: 'Yazıya dön', danger: true }))
+  /** Yazı kutusunu kapatacak her iş, yazı belgeye geçtikten sonra yapılır. */
+  const settled = (then: () => void): void => void settle().then((ok) => { if (ok) then() })
   const commands: Record<string, () => void> = {
     open: () => void run(async () => accept(await api.openDialog())),
-    edit: () => { if (doc) { settle(); if (!editing) { setMode('normal'); setTurn(0); setSecond(null); setReading(null); setSigning(null); setSide(true); setPanel(null); setTooling(null); setMarking((m) => ({ ...m, tool: null })); changeTech((t) => ({ ...t, measure: null })) } session.setAdding(false); session.pick(null); setEditing(!editing) } },
+    edit: () => { if (doc) settled(() => { if (!editing) { setMode('normal'); setTurn(0); setSecond(null); setReading(null); setSigning(null); setSide(true); setPanel(null); setTooling(null); setMarking((m) => ({ ...m, tool: null })); changeTech((t) => ({ ...t, measure: null })) } session.setAdding(false); session.pick(null); setEditing(!editing) }) },
     sign: () => { if (doc) startSign() },
-    save: () => { settle(); void save() }, saveAs: () => { settle(); void save(true) },
+    save: () => settled(() => void save()), saveAs: () => settled(() => void save(true)),
     marks: () => { if (doc) toggleBar() },
-    print: () => { settle(); void run(async () => { if (doc) { say('Yazdırma hazırlanıyor'); await queue.current; await api.print(doc.id) } }) },
-    close: () => { settle(); if (doc) void close(doc.id) },
-    undo: () => void mutate(async (d) => d.canUndo ? api.undo(d.id) : null),
-    redo: () => void mutate(async (d) => d.canRedo ? api.redo(d.id) : null),
+    print: () => settled(() => void run(async () => { if (doc) { say('Yazdırma hazırlanıyor'); await queue.current; await api.print(doc.id) } })),
+    close: () => { if (doc) void close(doc.id) },
+    undo: () => void written().then((ok) => { if (ok) void mutate(async (d) => d.canUndo ? api.undo(d.id) : null) }),
+    redo: () => void written().then((ok) => { if (ok) void mutate(async (d) => d.canRedo ? api.redo(d.id) : null) }),
     find: () => { if (doc) setFinding(true) },
     zoomIn: () => step(1), zoomOut: () => step(-1), fit: () => setZoom('fit'), fitPage: () => setZoom('page'), actual: () => setZoom(1),
     read: () => switchMode('read'), present: () => switchMode('present'),
@@ -426,22 +448,26 @@ export function App() {
     lens: () => { if (doc) setLens((l) => { if (!l) say('Kapatmak için Esc tuşuna bas'); return !l }) },
     turnView: () => { if (doc) { setMarking((m) => ({ ...m, tool: null })); setTurn((t) => (t + 90) % 360); say(turn === 270 ? 'Görünüm eski hâline döndü' : 'Yalnızca görünüm döndü; bu sırada not eklenemez') } },
     divide: () => { if (doc) { setMode('normal'); setSecond((s) => s === null ? 'fit' : null) } },
-    measure: () => { if (doc) { settle(); setMode('normal'); setTurn(0); setReading(null); setMarking((m) => ({ ...m, tool: null })); changeTech((t) => ({ ...t, measure: t.measure ? null : 'distance' })) } },
+    measure: () => { if (doc) settled(() => { setMode('normal'); setTurn(0); setReading(null); setMarking((m) => ({ ...m, tool: null })); changeTech((t) => ({ ...t, measure: t.measure ? null : 'distance' })) }) },
     stopMeasure: () => { if (tech.measure) changeTech((t) => ({ ...t, measure: null, done: [] })) },
     guides: () => { if (doc) { setMode('normal'); setTurn(0); setPanel((p) => p === 'guides' ? null : 'guides'); if (panel !== 'guides' && !tech.rulers && !tech.grid) changeTech((t) => ({ ...t, rulers: true, coords: true })) } },
     proof: () => { if (doc) { setMode('normal'); setPanel((p) => p === 'proof' ? null : 'proof') } },
     media: () => { if (doc) { setMode('normal'); setPanel((p) => p === 'media' ? null : 'media') } },
     layers: () => { if (doc) { setMode('normal'); setPanel((p) => p === 'layers' ? null : 'layers') } },
-    tools: () => { settle(); if (doc) setTooling({ step: 'list' }); else { setHomeView('tools'); requestAnimationFrame(() => document.querySelector<HTMLElement>('.home-search input')?.focus()) } },
-    properties: () => { if (doc) { settle(); setDialog('properties') } },
-    preferences: () => { settle(); setDialog('preferences') }
+    tools: () => settled(() => { if (doc) setTooling({ step: 'list' }); else { setHomeView('tools'); requestAnimationFrame(() => document.querySelector<HTMLElement>('.home-search input')?.focus()) } }),
+    properties: () => { if (doc) settled(() => setDialog('properties')) },
+    preferences: () => settled(() => setDialog('preferences'))
   }
   useEffect(() => { if (settings) setMemory(settings.formMemory) }, [settings?.formMemory])
-  const now = { commands, mode, editing, placing, adding: session.adding, stopAdding: () => session.setAdding(false) }
+  const now = { commands, parted, mode, editing, placing, adding: session.adding, stopAdding: () => session.setAdding(false) }
   const latest = useRef(now)
   latest.current = now
+  // Pencere kapanırken yarım kalan yazı önce belgeye geçer; “Yazıya dön” kapanışı durdurur.
+  useEffect(() => api.onLeaving(() => latest.current.parted()), [])
   // Tam ekranda pencere açan komutlar çalışmaz.
   useEffect(() => api.onCommand((c) => {
+    // Onay sorusu yanıtlanmadan kısayol çalışmaz; sırada beklerse yanıttan sonra beklenmedik iş yapar.
+    if (c !== 'leavePresent' && document.querySelector('dialog.confirm[open]')) return
     if ((c === 'undo' || c === 'redo') && document.activeElement?.matches('input:not([type=checkbox], [type=radio]), textarea, [contenteditable=true]')) return void document.execCommand(c)
     if (latest.current.mode !== 'present' || ['present', 'leavePresent', 'save'].includes(c)) latest.current.commands[c]?.()
   }), [])
@@ -514,7 +540,7 @@ export function App() {
     item('Tercihler…', 'preferences', 'Ctrl+K'),
     { label: 'Sürüm ve güncelleme…', run: () => setShowUpdate(true) },
     null,
-    { label: 'Çık', run: () => { settle(); void api.quit() } }
+    { label: 'Çık', run: () => void api.quit() }
   ]
   const openRecent = (r: RecentFile): void => void run(async () => accept(await api.openPaths([r.path])))
   const normal = mode === 'normal'
@@ -531,8 +557,8 @@ export function App() {
       {mode !== 'present' && <header className="titlebar">
         <AppMenu list={menu} />
         <span className="brand">MED-PDF</span>
-        <button className={doc ? 'home-tab' : 'home-tab on'} aria-current={!doc} aria-label="Başlangıç" title="Başlangıç" onClick={() => setActive(null)}><Icon name="home" /><span>Başlangıç</span></button>
-        <Tabs docs={docs} active={active} onPick={setActive} onClose={(id) => void close(id)} />
+        <button className={doc ? 'home-tab' : 'home-tab on'} aria-current={!doc} aria-label="Başlangıç" title="Başlangıç" onClick={() => settled(() => setActive(null))}><Icon name="home" /><span>Başlangıç</span></button>
+        <Tabs docs={docs} active={active} onPick={(id) => settled(() => setActive(id))} onClose={(id) => void close(id)} />
         <button className="update-button theme-button" title="Temayı değiştir" aria-label={`Tema: ${THEME_NAMES[theme]}. Değiştir`} onClick={nextTheme}>
           <Icon name={theme} />{THEME_NAMES[theme]}
         </button>
@@ -572,7 +598,7 @@ export function App() {
           {normal && settings?.toolRow && settings.favourites.length > 0 && <div className="tool-row" role="toolbar" aria-label="Sık kullanılan araçlar">
             {settings.favourites.map((id) => TOOLS.find((t) => t.id === id)).filter((t) => !!t).map((t) => <button key={t.id} type="button" title={t.hint} disabled={!doc && !t.free} onClick={() => void run(() => startTool(t))}>{t.name}</button>)}</div>}
           <TechContext value={techValue}><EditContext value={session}><main className="desk">
-            {editing && normal && <EditPanel page={page} count={doc.info.pages.length} busy={busy} onClose={commands.edit} onTool={(t) => void run(() => startTool(t))} onEdit={(e) => { settle(); edit(e) }}
+            {editing && normal && <EditPanel page={page} count={doc.info.pages.length} busy={busy} onClose={commands.edit} onTool={(t) => void run(() => startTool(t))} onEdit={(e) => settled(() => edit(e))}
               onReplace={() => { const p = session.picked; const t = TOOLS.find((x) => x.id === 'image')!; if (p) setTooling({ step: 'form', tool: { ...t, name: 'Resmi değiştir', action: 'Değiştir' }, start: {}, page: p.page, rect: p.block.rect }) }} />}
             {side && !editing && normal && <Sidebar favourites={settings?.favourites ?? []} onTool={(t) => void run(() => startTool(t))} onAllTools={commands.tools} doc={doc} page={page} busy={busy} onGo={(p) => jump(p)} onEdit={edit} onNameBookmark={(path, title) => setNaming({ path, title })}
               onNote={(n) => { setMarking({ ...marking, tool: null }); jump(n.page, n.rect.y); setOpened({ page: n.page, index: n.index, at: Date.now() }) }}
@@ -636,13 +662,14 @@ export function App() {
             if (res.status === 'ok') setRecovery((l) => l.filter((x) => x.id !== r.id))
           })}
           onDiscard={(r) => void run(async () => {
-            if (!window.confirm(`“${r.name}” için kurtarma kopyası kalıcı olarak silinsin mi?`)) return
+            if (!await confirm({ title: 'Kurtarma kopyası silinsin mi?', text: `“${r.name}” belgesinin kaydedilmemiş değişiklikleri kalıcı olarak silinir.`, yes: 'Kalıcı olarak sil', danger: true })) return
             await api.discardRecovery(r.id); setRecovery((l) => l.filter((x) => x.id !== r.id))
           })} />
       )}
 
       <div className="notice-area" role="status">{notice && <div className={notice.bad ? 'notice bad' : 'notice'}>{notice.text}
         <Tool icon="close" label="Bildirimi kapat" onClick={() => setNotice(null)} /></div>}</div>
+      {question && <ConfirmDialog key={question.title} ask={question} onAnswer={(ok) => { setQuestion(null); question.answer(ok) }} />}
       {ask && <PasswordDialog key={`${ask.token}${ask.wrong}`} ask={ask}
         onCancel={() => { setWanted(null); void api.cancelUnlock(ask.token); setLocked((l) => l.slice(1)) }}
         onSubmit={(pw) => run(async () => { const r = await api.unlock(ask.token, pw); if (r.status !== 'password') setLocked((l) => l.slice(1)); accept([r]) })} />}

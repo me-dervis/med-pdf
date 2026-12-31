@@ -299,6 +299,15 @@ impl Belge {
     pub fn render(&self, index: usize, scale: f64, o: View) -> R<Bitmap> { self.render_with(index, scale, o, |_| ()) }
     /// `before`: çizimden önce sayfada yapılacak geçici değişiklik.
     pub fn render_with(&self, index: usize, scale: f64, o: View, before: impl FnOnce(H)) -> R<Bitmap> {
+        let mut data: Vec<u8> = vec![];
+        let (width, height, fold) = self.paint(index, scale, o, before, |w, h| { let n = w as usize * h as usize * 4; if data.try_reserve_exact(n).is_ok() { data.as_mut_ptr() } else { null_mut() } })?;
+        // `paint` bütün noktaları boyadı.
+        unsafe { data.set_len(width as usize * height as usize * 4 * (fold * fold) as usize) }
+        if fold == 2 { data = halve(&data, width as usize, height as usize) } else if o.crisp { data.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255) }
+        Ok(Bitmap { width, height, data })
+    }
+    /// Sayfayı `at`in verdiği belleğe çizer; en, boy ve kat döner.
+    pub fn paint(&self, index: usize, scale: f64, o: View, before: impl FnOnce(H), at: impl FnOnce(c_int, c_int) -> *mut u8) -> R<(c_int, c_int, c_int)> {
         let m = self.m;
         self.with_page(index, |page| {
             before(page);
@@ -310,16 +319,16 @@ impl Belge {
             let (w, h) = (w as c_int, h as c_int);
             let (width, height) = (w * fold, h * fold);
             unsafe {
-                let bmp = (m.FPDFBitmap_Create)(width, height, !lcd as c_int);
+                let to = at(width, height);
+                // 3: dördüncü baytı kullanılmayan, 4: saydamlıklı nokta.
+                let bmp = if to.is_null() { to as H } else { (m.FPDFBitmap_CreateEx)(width, height, if lcd { 3 } else { 4 }, to, width * 4) };
                 if bmp.is_null() { return fail("Sayfa görüntüsü için bellek yetersiz.") }
                 (m.FPDFBitmap_FillRect)(bmp, 0, 0, width, height, 0xffff_ffff);
                 let flags = 0x10 | !o.bare as c_int | if o.printing { 0x800 } else { 0 } | if lcd { 2 } else { 0 };
                 (m.FPDF_RenderPageBitmap)(bmp, page, 0, 0, width, height, 0, flags);
                 if !self.form.is_null() && !o.bare { (m.FPDF_FFLDraw)(self.form, bmp, page, 0, 0, width, height, 0, flags) }
-                let from = std::slice::from_raw_parts((m.FPDFBitmap_GetBuffer)(bmp), width as usize * height as usize * 4);
-                let data = if fold == 2 { halve(from, w as usize, h as usize) } else { let mut d = from.to_vec(); if lcd { d.iter_mut().skip(3).step_by(4).for_each(|a| *a = 255) } d };
                 (m.FPDFBitmap_Destroy)(bmp);
-                Ok(Bitmap { width: w, height: h, data })
+                Ok((w, h, fold))
             }
         })
     }
@@ -572,21 +581,18 @@ impl Belge {
     fn attachments(&self) -> Vec<Attachment> {
         (0..unsafe { (self.m.FPDFDoc_GetAttachmentCount)(self.doc) }).filter_map(|i| { let a = unsafe { (self.m.FPDFDoc_GetAttachment)(self.doc, i) }; (!a.is_null()).then(|| self.describe(a, format!("d:{i}"), None)) }).collect()
     }
-    /// Sayfaları tek tek yüklediği için pahalıdır; büyük belgelerde parça parça çağrılır.
+    /// Sayfa yüklenmez: yüklemek, taranmış sayfanın görüntüsünü belge kapanana dek bellekte tutar.
     pub fn page_attachments(&self, from: usize, count: usize) -> Vec<Attachment> {
         let m = self.m;
         let mut list = vec![];
         for i in from..self.page_count().min(from.saturating_add(count)) {
             unsafe {
-                let page = (m.FPDF_LoadPage)(self.doc, i as c_int);
-                if page.is_null() { continue }
-                for j in 0..(m.FPDFPage_GetAnnotCount)(page) {
-                    let annot = (m.FPDFPage_GetAnnot)(page, j);
+                for j in 0..(m.EPDFPage_GetAnnotCountRaw)(self.doc, i as c_int) {
+                    let annot = (m.EPDFPage_GetAnnotRaw)(self.doc, i as c_int, j);
                     if annot.is_null() { continue }
                     if (m.FPDFAnnot_GetSubtype)(annot) == 17 { let a = (m.FPDFAnnot_GetFileAttachment)(annot); if !a.is_null() { list.push(self.describe(a, format!("p:{i}:{j}"), Some(i))) } }
                     (m.FPDFPage_CloseAnnot)(annot);
                 }
-                (m.FPDF_ClosePage)(page);
             }
         }
         list
@@ -703,15 +709,16 @@ impl Belge {
         }
         self.save(false)
     }
-    /// Kaydın kendisi de dosyayı baştan sona okur; onlar bellekte kalmadığı için sayımdan düşülür.
+    /// Artımlı kaydın baştan sona okuduğu dosya bellekte kalmaz, sayımdan düşülür; tam kayıtta açılan nesneler kalır.
     fn collect(&self, flag: c_ulong, known: &[u8]) -> Option<Vec<u8>> {
         let read = self.file.read.get();
-        let out = Self::write_doc(self.m, self.doc, flag, known);
-        self.file.read.set(read);
+        let mut out = Self::write_doc(self.m, self.doc, flag, known, if known.is_empty() { self.file.data.len() + self.added.get() + (1 << 20) } else { 0 });
+        if let Some(o) = &mut out && o.len() < o.capacity() / 2 { o.shrink_to_fit() }
+        if flag == 1 { self.file.read.set(read) }
         out
     }
-    fn write_doc(m: &Api, doc: H, flag: c_ulong, known: &[u8]) -> Option<Vec<u8>> {
-        let mut s = Sink { write: FileWrite { version: 1, write: write_block }, known, seen: 0, out: vec![] };
+    fn write_doc(m: &Api, doc: H, flag: c_ulong, known: &[u8], room: usize) -> Option<Vec<u8>> {
+        let mut s = Sink { write: FileWrite { version: 1, write: write_block }, known, seen: 0, out: Vec::with_capacity(room) };
         let ok = unsafe { (m.FPDF_SaveAsCopy)(doc, &mut s as *mut Sink as *mut FileWrite, flag) } != 0;
         (ok && s.seen == known.len()).then_some(s.out)
     }
@@ -736,7 +743,7 @@ impl Belge {
         unsafe {
             let doc = (m.FPDF_ImportNPagesToOne)(self.doc, w as f32, h as f32, across, down);
             if doc.is_null() { return fail("Sayfalar yerleştirilemedi.") }
-            let out = Self::write_doc(m, doc, 2, &[]);
+            let out = Self::write_doc(m, doc, 2, &[], 0);
             (m.FPDF_CloseDocument)(doc);
             out.map_or_else(|| fail("PDF oluşturulamadı."), Ok)
         }

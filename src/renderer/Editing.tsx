@@ -9,7 +9,7 @@ const FRESH: RunStyle = { source: -1, family: 'Arial', near: 'Arial', size: 12, 
 
 export type Patch = Partial<Pick<Look, 'family' | 'size' | 'color' | 'bold' | 'italic'>>
 /** Açık yazı kutusunun, soldaki panelin kullandığı uçları. */
-export interface Writer { style(p: Patch): void; align(a: Align): void; spread(n: number): void; commit(): Promise<boolean>; remove(): void }
+export interface Writer { page: number; style(p: Patch): void; align(a: Align): void; spread(n: number): void; commit(): Promise<boolean>; dirty(): boolean; remove(): void }
 export interface Picked { page: number; block: EditBlock }
 export interface EditSession {
   picked: Picked | null
@@ -32,11 +32,13 @@ export const EditContext = createContext<EditSession | null>(null)
 export function useEditSession(send: EditSession['send'], scan: (page: number, all: boolean) => Promise<void>): EditSession {
   const [scanning, setScanning] = useState(false)
   const onScan = (page: number, all: boolean): void => { setScanning(true); void scan(page, all).finally(() => setScanning(false)) }
-  const [picked, pick] = useState<Picked | null>(null)
+  const [picked, setPicked] = useState<Picked | null>(null)
   const [adding, setAdding] = useState(false)
   const [look, setLook] = useState<Look | null>(null)
   const [families, setFamilies] = useState<string[]>([])
   const writer = useRef<Writer | null>(null)
+  /** Yazılan belgeye geçmeden başka kutuya geçilmez; geçmezse yazı kutusu açık kalır. */
+  const pick = (p: Picked | null): void => { const w = writer.current; if (w) void w.commit().then((ok) => { if (ok) setPicked(p) }); else setPicked(p) }
   const latest = useRef({ send, onScan })
   latest.current = { send, onScan }
   return useMemo(() => ({ scanning, picked, pick, adding, setAdding, look, setLook, families, setFamilies, writer, send: (e) => latest.current.send(e), onScan: (p, a) => latest.current.onScan(p, a) }), [scanning, picked, adding, look, families])
@@ -96,6 +98,8 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
   const grab = (e: React.PointerEvent, how: string, rect: Rect): void => {
     if (e.button) return
     e.preventDefault(); e.stopPropagation()
+    // Taşıma yazı kutusunu kapatır; yarım yazı önce belgeye geçer, kutu sonra taşınır.
+    if (s.writer.current?.dirty()) { void s.writer.current.commit(); return }
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     start.current = { ...at(e), how, rect }
   }
@@ -167,9 +171,9 @@ export function EditLayer({ doc, index, k, width, height, painted, canvas }: { d
           else if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); s.pick(null) }
           else if (d) { e.preventDefault(); const f = e.shiftKey ? 10 : 1; void change(mine, { do: 'move', dx: d[0] * f, dy: d[1] * f }) }
         }}>{frame(mine)}</div>
-        : <>{!drag && <TextBox key={`${mine.guard}`} block={mine} k={k} canvas={canvas} caret={caret.current} pageWidth={width / k} fresh={false} onSize={setGrown}
+        : <>{!drag && <TextBox key={`${mine.guard}`} block={mine} page={index} k={k} canvas={canvas} caret={caret.current} pageWidth={width / k} fresh={false} onSize={setGrown}
           onSend={(lines, align, spread) => lines ? change(mine, { do: 'text', lines, align, spread }) : change(mine, { do: 'delete' })} onDone={() => s.pick(null)} />}{frame(mine)}</>)}
-      {draft && <TextBox key={`yeni ${draft.x} ${draft.y}`} fresh block={{ index: -1, guard: '', kind: 'text', angle: 0, align: 'left', pitch: FRESH.size * 1.2, fonts: [], nested: false,
+      {draft && <TextBox key={`yeni ${draft.x} ${draft.y}`} fresh page={index} block={{ index: -1, guard: '', kind: 'text', angle: 0, align: 'left', pitch: FRESH.size * 1.2, fonts: [], nested: false,
         rect: { x: draft.x, y: draft.y, w: Math.max(60, width / k - draft.x - 24), h: FRESH.size * 1.2 }, lines: [{ runs: [{ text: '', style: FRESH }], rect: { x: draft.x, y: draft.y, w: 0, h: FRESH.size }, base: draft.y + FRESH.size * 0.95, soft: false }] }}
       k={k} canvas={canvas} caret={null} pageWidth={width / k} onDone={() => setDraft(null)}
       onSend={async (lines, align, _, escaped) => {
@@ -245,9 +249,9 @@ function ground(c: HTMLCanvasElement | null, r: Rect, k: number): string {
 
 interface Spot { para: number; at: number }
 /** Yazının sayfadaki yerinde değiştirildiği alan. İçerik modelden çizilir, her yazıştan sonra modele geri okunur. */
-function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend, onDone }: {
+function TextBox({ block: b, page, k, canvas, caret, pageWidth, fresh, onSize, onSend, onDone }: {
   onSize?(s: { w: number; h: number } | null): void
-  block: EditBlock; k: number; canvas: React.RefObject<HTMLCanvasElement | null>; caret: { x: number; y: number } | null; pageWidth: number; fresh: boolean
+  block: EditBlock; page: number; k: number; canvas: React.RefObject<HTMLCanvasElement | null>; caret: { x: number; y: number } | null; pageWidth: number; fresh: boolean
   onSend(lines: ReturnType<typeof outLines> | null, align: Align, spread: number, escaped: boolean): Promise<boolean>; onDone(): void
 }) {
   const s = useContext(EditContext)!
@@ -261,7 +265,6 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
   const nextStyle = useRef<number | null>(null)
   const past = useRef<{ list: { m: string; a: Spot; z: Spot }[]; at: number }>({ list: [], at: -1 })
   const held = useRef<{ a: Spot; z: Spot }>({ a: { para: 0, at: 0 }, z: { para: 0, at: 0 } })
-  const busy = useRef(false)
   const [back] = useState(() => fresh ? 'transparent' : ground(canvas.current, b.rect, k))
   const extra = useMemo(() => spacing(b), [b])
   const single = b.lines.length === 1
@@ -379,24 +382,26 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
     drawModel(); select(to.a, to.z); tell()
   }
   const changed = (): boolean => JSON.stringify(outLines(b, model.current).map((l) => l.same)) !== JSON.stringify(b.lines.map(() => true)) || shaped.current.align !== b.align || shaped.current.spread !== 1
-  const commit = async (escaped = false): Promise<boolean> => {
-    if (busy.current) return false
+  /** Aynı anda gelen istekler tek sonucu bekler: soru açıkken gelen ikinci istek “olmadı” sayılmaz. */
+  const pending = useRef<Promise<boolean> | null>(null)
+  const commit = (escaped = false): Promise<boolean> => pending.current ??= deliver(escaped).finally(() => { pending.current = null })
+  const deliver = async (escaped: boolean): Promise<boolean> => {
     const m = model.current
     const empty = !plainText(m).trim()
     if (fresh ? empty : !changed()) { finish(); return true }
-    busy.current = true
     el.current?.setAttribute('contenteditable', 'false')
     const { align, spread } = shaped.current
     const ok = await onSend(empty ? null : outLines(b, m), align, spread, escaped)
-    busy.current = false
     if (ok) { finish(); return true }
     el.current?.setAttribute('contenteditable', 'true')
+    // Vazgeçilince yazmaya kalınan yerden sürülür; odak, tıklanan düğmede kalmaz.
+    if (el.current && !document.querySelector('dialog[open]')) { const { a, z } = held.current; el.current.focus({ preventScroll: true }); select(a, z) }
     return false
   }
   const finish = (): void => { if (s.writer.current === api.current) s.writer.current = null; s.setLook(null); onDone() }
   const api = useRef<Writer>(null!)
-  const live = useRef({ commit, tell })
-  live.current = { commit, tell }
+  const live = useRef({ commit, tell, changed })
+  live.current = { commit, tell, changed }
 
   useLayoutEffect(() => {
     drawModel()
@@ -412,6 +417,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
   useLayoutEffect(() => { const now = selection(); drawModel(); if (document.activeElement === el.current) select(now.a, now.z) }, [k])
   useEffect(() => {
     const writer: Writer = {
+      page,
       style: (p) => {
         const m = model.current
         let { a, z } = selection()
@@ -427,6 +433,7 @@ function TextBox({ block: b, k, canvas, caret, pageWidth, fresh, onSize, onSend,
       align: (align) => { shaped.current = { ...shaped.current, align }; setShape(shaped.current); tell() },
       spread: (spread) => { shaped.current = { ...shaped.current, spread }; setShape(shaped.current); drawModel(); tell() },
       commit: () => live.current.commit(),
+      dirty: () => live.current.changed(),
       remove: () => { if (fresh) finish(); else void onSend(null, 'left', 1, false).then((ok) => { if (ok) finish() }) }
     }
     api.current = writer

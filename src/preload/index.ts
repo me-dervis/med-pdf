@@ -74,7 +74,8 @@ const api = {
   updatePage: () => call<boolean>('update:page'),
   onUpdate: (fn: (s: UpdateState) => void) => on('update:state', fn),
   onCommand: (fn: (c: string) => void) => on('command', fn),
-  onOpenPaths: (fn: (p: string[]) => void) => on('open-paths', fn)
+  onOpenPaths: (fn: (p: string[]) => void) => on('open-paths', fn),
+  onLeaving: (fn: () => Promise<boolean>): void => { on('leaving', fn) }
 }
 export type Api = typeof api
 contextBridge.exposeInMainWorld('medpdf', api)
