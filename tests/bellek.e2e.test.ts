@@ -75,9 +75,9 @@ async function watch(own: number) {
 let seen: Awaited<ReturnType<typeof watch>> | null = null
 afterEach(() => { seen?.stop(); seen = null })
 
-/** MB; bugünkü değerlerin yüzde 7-10 üstü. Kazanç büyürse sınır da indirilir. */
+/** MB; ölçülen en yüksek değerlerin yüzde 7-10 üstü (derleme sunucusunda da ölçüldü). Kazanç büyürse sınır da indirilir. */
 for (const [name, angle, id, limit] of [
-  ['düz belge aranabilir olurken', 0, 'ocr', { ana: 200, belge: 300, is: 465, toplam: 720 }],
+  ['düz belge aranabilir olurken', 0, 'ocr', { ana: 200, belge: 300, is: 500, toplam: 720 }],
   ['eğri belge aranabilir olurken', 0.8, 'ocr', { ana: 200, belge: 300, is: 930, toplam: 1160 }],
   ['düz belge düzenlenebilir olurken', 0, 'scanEdit', { ana: 200, belge: 300, is: 540, toplam: 790 }],
   ['eğri belge düzenlenebilir olurken', 0.8, 'scanEdit', { ana: 200, belge: 300, is: 930, toplam: 1180 }]

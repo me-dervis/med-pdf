@@ -128,7 +128,8 @@ test('yeni yazı büyük kutunun altında kalmaz: seçili gelir, sonra da tıkla
   await page.mouse.click(sheet.x + sheet.width * 0.5, sheet.y + sheet.height * 0.9)
   await fresh.waitFor()
   await ready()
-  expect(await pad.count()).toBe(0)
+  // Yazma alanı, yazı sayfaya gelince hemen ardından kapanır.
+  await expect.poll(() => pad.count()).toBe(0)
   await fresh.click()
   await pad.waitFor()
 }, 60_000)
