@@ -65,4 +65,10 @@ test('cetvel, ızgara, kılavuz ve imleç yeri; katman gizlenir', async () => {
   await page.keyboard.press('Control+z')
   await expect.poll(inked).toBeGreaterThan(50)
   await expect.poll(() => box.isChecked()).toBe(true)
+  // Yavaş bilgisayar: önceki değişikliğin katman listesi, yeni tıklamadan sonra gelirse kutuyu geri çevirmemeli.
+  await page.evaluate(() => {
+    const own = window.fetch.bind(window), late: Record<string, number> = { 'tool:run': 600, 'doc:drawing': 350 }
+    window.fetch = async (u, o) => { const r = await own(u, o), ms = late[new Headers(o?.headers).get('kanal') ?? '']; if (ms) await new Promise((d) => setTimeout(d, ms)); return r }
+  })
+  for (const on of [false, true, false, true]) { await box.click(); await (on ? expect.poll(inked).toBeGreaterThan(50) : expect.poll(inked).toBe(0)) }
 }, 60_000)

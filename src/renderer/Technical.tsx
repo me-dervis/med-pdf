@@ -390,11 +390,13 @@ export function MediaPanel({ doc, onGo, onSave, onClose }: { doc: DocState; onGo
 export function LayerPanel({ doc, busy, onSet, onClose }: { doc: DocState; busy: boolean; onSet(on: boolean[]): void; onClose(): void }) {
   const [layers, setLayers] = useState<Layer[] | null>(null)
   const [error, setError] = useState('')
+  // İşlem sürerken liste istenmez, istenmiş olan da yok sayılır: geç gelen eski liste, yeni tıklanan kutuyu geri çevirmesin.
   useEffect(() => {
+    if (busy) return
     let live = true
     api.drawing(doc.id).then((d) => { if (live) setLayers(d.layers) }, (e: Error) => { if (live) setError(e.message) })
     return () => { live = false }
-  }, [doc.id, doc.revision])
+  }, [doc.id, doc.revision, busy])
   const all = useMemo(() => layers?.map((l) => l.on) ?? [], [layers])
   return (
     <aside className="side-panel" aria-label="Katmanlar">
