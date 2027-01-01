@@ -296,6 +296,253 @@ fn raised(g: &[u8], w: usize, b: &Kutu, t: &str) -> usize {
     let n = signs.iter().rev().take(tail).take_while(|s| low - s.1 as f64 > tall * 0.32 && ((s.1 - s.0) as f64) < tall * 0.75).count();
     if n < len(t) { n } else { 0 }
 }
+/// Satırda motorun atladığı harfler. Windows'un motoru büyük İ ve Ğ'yi kimi zaman hiç görmez: “ŞİRKET” yerine “Ş RKET” okur. Atlanan harfin mürekkebi sözcük kutularının arasında kalır.
+/// Yanıt: yeniden okunacak sözcükler (ilk, son) ve yerleri.
+fn gaps(g: &[u8], w: usize, l: &[(String, [f64; 4])]) -> Vec<(usize, usize, Kutu)> {
+    let h = g.len() / w.max(1);
+    let (top, foot) = l.iter().fold((f64::MAX, 0f64), |a, (_, b)| (a.0.min(b[1]), a.1.max(b[1] + b[3])));
+    let (top, foot) = ((top.max(0.0) as usize).min(h), (foot.max(0.0) as usize).min(h));
+    let tall = foot.saturating_sub(top);
+    if tall < 8 || l.windows(2).any(|p| p[1].1[0] < p[0].1[0]) { return vec![] }
+    // Harf arası, sözcük arasından dardır.
+    let (near, edge) = ((tall as f64 * 0.2).max(2.0) as usize, (tall / 3).max(2));
+    let end = |i: usize| ((l[i].1[0] + l[i].1[2]).max(0.0) as usize + 1).min(w);
+    let from = |i: usize| (l[i].1[0].max(0.0) as usize).min(w);
+    // Kâğıtla yazının arası; soluk ya da sararmış sayfada da tutar.
+    let (mut lo, mut hi) = (255u8, 0u8);
+    for y in top..foot { for v in &g[y * w + from(0)..y * w + end(l.len() - 1).max(from(0))] { lo = lo.min(*v); hi = hi.max(*v) } }
+    if hi - lo.min(hi) < 60 { return vec![] }
+    let dark = |x: usize, y: usize| g[y * w + x] < lo / 2 + hi / 2;
+    // Aralıktaki harf boyunda parçalar. Satırın hem üstüne hem altına taşan, tablonun çizgisidir.
+    let runs = |a: usize, z: usize| -> Vec<(usize, usize)> {
+        let (mut out, mut open) = (vec![], None::<(usize, usize, usize)>);
+        for x in a..=z {
+            let col = if x < z { (top..foot).filter(|y| dark(x, *y)).fold(None, |a: Option<(usize, usize)>, y| Some((a.map_or(y, |a| a.0), y))) } else { None };
+            match (col, &mut open) {
+                (Some((t, b)), Some(o)) => { o.1 = o.1.min(t); o.2 = o.2.max(b) }
+                (Some((t, b)), None) => open = Some((x, t, b)),
+                (None, Some((x0, t, b))) => {
+                    let line = top >= edge && foot + edge <= h && (*x0..x).any(|x| (top - edge..top).all(|y| dark(x, y)) && (foot..foot + edge).all(|y| dark(x, y)));
+                    if x - *x0 >= (tall / 16).max(2) && (x - *x0) < tall * 2 && (*b - *t) * 2 >= tall && !line { out.push((*x0, x)) }
+                    open = None
+                }
+                _ => {}
+            }
+        }
+        out
+    };
+    let mut out: Vec<(usize, usize, Kutu)> = vec![];
+    for i in 0..=l.len() {
+        let a = if i > 0 { end(i - 1) } else { from(0).saturating_sub(tall * 2) };
+        let z = if i < l.len() { from(i) } else { (end(i - 1) + tall * 2).min(w) };
+        if a >= z { continue }
+        let found = runs(a, z);
+        // Sözcüğün hemen yanından başlayıp birbirini izleyen parçalar o sözcüğündür.
+        let (mut right, mut left) = (a, z);
+        if i > 0 { for r in &found { if r.0 - right <= near { right = r.1 } else { break } } }
+        if i < l.len() { for r in found.iter().rev() { if left - r.1 <= near { left = r.0 } else { break } } }
+        let (before, after) = (right > a, left < z);
+        let mut add = |p: usize, q: usize, x0: usize, x1: usize| {
+            let b = Kutu { x0: x0 as i32, y0: top as i32, x1: x1 as i32, y1: foot as i32 };
+            match out.last_mut() { Some(o) if o.1 >= p => { o.1 = q; o.2 = join(&[o.2, b]) } _ => out.push((p, q, b)) }
+        };
+        if before && after && left <= right { add(i - 1, i, from(i - 1), end(i)) } else {
+            if before { add(i - 1, i - 1, from(i - 1), right) }
+            if after { add(i, i, left, end(i)) }
+        }
+    }
+    out
+}
+/// Yeni okunan, eskisinin harflerini sırasıyla içeriyorsa yalnızca eksik harfleri ondan alır; eskiden okunmuş harf değişmez.
+/// Başka bir şey okunduysa `None`. Rakam da eklenmez: yanlış sayı, eksik sayıdan kötüdür (“%18” yerine “418”).
+fn fuller(old: &str, new: &[&str]) -> Option<Vec<String>> {
+    let plain = |c: char| match alike(c.encode_utf8(&mut [0; 4])).chars().next().unwrap_or(c) { 'ğ' => 'g', 'ş' => 's', 'ç' => 'c', 'ö' => 'o', 'ü' => 'u', c => c };
+    // Atlanan, büyük harftir; küçük harfli yerde bulunan çoğu kez resimdeki bir çizgidir.
+    if new.iter().any(|w| w.chars().any(char::is_lowercase)) { return None }
+    let mut left = old.chars().filter(|c| c.is_alphanumeric()).peekable();
+    left.peek()?;
+    let (mut added, mut last) = (0, ' ');
+    let mut out = vec![];
+    for w in new {
+        let mut t = String::new();
+        for c in w.chars() {
+            if !c.is_alphanumeric() { t.push(c); continue }
+            let k = plain(c);
+            if let Some(o) = left.next_if(|o| plain(*o) == k) {
+                // İşareti görülmemiş harf de düzelir: “G” yerine “Ğ”.
+                t.push(if o.is_ascii_uppercase() && o != 'I' && !c.is_ascii() { c } else { o })
+            } else {
+                // Yan yana iki “ı”, çoğu kez harfin yanındaki çizgidir.
+                if c.is_ascii_digit() || (k == 'i' && (last == 'i' || left.peek().is_some_and(|o| plain(*o) == 'i'))) { return None }
+                t.push(c); added += 1
+            }
+            last = k
+        }
+        out.push(t)
+    }
+    (added > 0 && left.peek().is_none() && added <= old.chars().count()).then_some(out)
+}
+/// Kâğıtla yazının ortası; soluk ya da sararmış sayfada da tutar. Yazı ayırt edilmiyorsa `None`.
+fn middle_tone(g: &[u8]) -> Option<u8> {
+    let mut n = [0usize; 256];
+    for v in g.iter().step_by(7) { n[*v as usize] += 1 }
+    let all: usize = n.iter().sum();
+    let at = |part: usize| { let mut c = 0; n.iter().position(|v| { c += v; c > part }).unwrap_or(255) };
+    let (ink, paper) = (at(all / 200), at(all / 2));
+    (paper >= ink + 60).then_some(((ink + paper) / 2) as u8)
+}
+/// Alandaki lekeler, soldan sağa. `but`: bakılmayacak yerler. Fotoğraf gibi karışık yerde boş döner.
+fn blobs(g: &[u8], w: usize, a: Kutu, but: &[Kutu], cut: u8) -> Vec<Kutu> {
+    let h = g.len() / w.max(1);
+    let (x0, x1) = (a.x0.max(0), (a.x1 + 1).min(w as i32));
+    let (mut all, mut up): (Vec<(usize, Kutu)>, Vec<(i32, i32, usize)>) = (vec![], vec![]);
+    fn root(all: &mut [(usize, Kutu)], mut i: usize) -> usize { while all[i].0 != i { all[i].0 = all[all[i].0].0; i = all[i].0 } i }
+    let mut over: Vec<(i32, i32)> = vec![];
+    for y in a.y0.max(0)..(a.y1 + 1).min(h as i32) {
+        over.clear();
+        over.extend(but.iter().filter(|b| b.y0 <= y && y <= b.y1).map(|b| (b.x0, b.x1)));
+        over.sort_unstable();
+        over.push((x1, x1));
+        let (row, mut from, mut now) = (&g[y as usize * w..][..w], x0, vec![]);
+        for &(p, q) in &over {
+            let end = p.min(x1);
+            while from < end {
+                let Some(n) = row[from as usize..end as usize].iter().position(|v| *v < cut) else { break };
+                let s = from + n as i32;
+                let e = row[s as usize..end as usize].iter().position(|v| *v >= cut).map_or(end, |n| s + n as i32);
+                let (mut id, b) = (usize::MAX, Kutu { x0: s, y0: y, x1: e - 1, y1: y });
+                let at = up.partition_point(|u: &(i32, i32, usize)| u.1 < s);
+                for u in up[at..].iter().take_while(|u| u.0 <= e) {
+                    let r = root(&mut all, u.2);
+                    if id == usize::MAX { id = r; all[r].1 = join(&[all[r].1, b]) } else if r != id { all[r].0 = id; all[id].1 = join(&[all[id].1, all[r].1]) }
+                }
+                if id == usize::MAX { id = all.len(); all.push((id, b)) }
+                now.push((s, e, id));
+                from = e;
+            }
+            from = from.max(q + 1);
+        }
+        if all.len() > 60_000 { return vec![] }
+        up = now;
+    }
+    let mut out: Vec<Kutu> = all.iter().enumerate().filter(|(i, q)| q.0 == *i && (wide(&q.1) > 1.0 || high(&q.1) > 1.0)).map(|q| q.1.1).collect();
+    out.sort_unstable_by_key(|b| b.x0);
+    out
+}
+/// Alt alta duran lekeler tek harftir: nokta ve gövdesi, yüzdenin halkaları ve çizgisi. Yanıt: harf ve en boylu lekesi.
+fn signs(l: &[Kutu]) -> Vec<(Kutu, Kutu)> {
+    let mut out: Vec<(Kutu, Kutu)> = vec![];
+    for b in l {
+        match out.last_mut() { Some(o) if b.x0 <= o.0.x1 => { o.0 = join(&[o.0, *b]); if high(b) > high(&o.1) { o.1 = *b } } _ => out.push((*b, *b)) }
+    }
+    out
+}
+/// Yüzde işareti: sol üstte ve sağ altta birer delik; sağ üst ve sol alt köşe boş. Köşeler “96”yı ayırır.
+fn is_percent(g: &[u8], w: usize, b: &Kutu, cut: u8) -> bool {
+    let (n, m) = (wide(b) as usize, high(b) as usize);
+    if m < 10 || m > 200 || (n as f64) < m as f64 * 0.75 || n as f64 > m as f64 * 1.5 { return false }
+    [cut, cut - cut / 4, cut / 2].into_iter().any(|cut| {
+        let dark = |x: usize, y: usize| g[(b.y0 as usize + y) * w + b.x0 as usize + x] < cut;
+        let ink = |x0: f64, x1: f64, y0: f64, y1: f64| (y0 as usize..y1 as usize).flat_map(|y| (x0 as usize..x1 as usize).map(move |x| (x, y))).filter(|q| dark(q.0, q.1)).count();
+        let (p, q) = (n as f64, m as f64);
+        if ink(0.0, p * 0.17, q * 0.78, q) + ink(p * 0.83, p, 0.0, q * 0.22) > n * m / 200 { return false }
+        let mut seen = vec![false; n * m];
+        let mut holes = vec![];
+        for i in 0..n * m {
+            if seen[i] || dark(i % n, i / n) { continue }
+            let (mut todo, mut c, mut open) = (vec![i], Kutu { x0: i32::MAX, y0: i32::MAX, x1: 0, y1: 0 }, false);
+            seen[i] = true;
+            while let Some(k) = todo.pop() {
+                let (x, y) = (k % n, k / n);
+                c = join(&[c, Kutu { x0: x as i32, y0: y as i32, x1: x as i32, y1: y as i32 }]);
+                if x == 0 || y == 0 || x + 1 == n || y + 1 == m { open = true }
+                for (ok, j) in [(x > 0, k.wrapping_sub(1)), (x + 1 < n, k + 1), (y > 0, k.wrapping_sub(n)), (y + 1 < m, k + n)] { if ok && !seen[j] && !dark(j % n, j / n) { seen[j] = true; todo.push(j) } }
+            }
+            if !open && high(&c) >= q * 0.1 { holes.push(c) }
+        }
+        let [a, z] = &mut holes[..] else { return false };
+        if a.x0 > z.x0 { std::mem::swap(a, z) }
+        mx(a) < p * 0.42 && mx(z) > p * 0.55 && (a.y1 as f64) < q * 0.6 && z.y0 as f64 > q * 0.38 && a.y1 <= z.y0 + 1
+    })
+}
+/// Sözcüğün hemen sağında (`right`) ya da solunda, satıra oturan başka mürekkep var mı? Varsa sözcük yarımdır: “%18” yerine “%1”. Yukarıda duran kesme işareti sayılmaz.
+fn cut_short(g: &[u8], w: usize, b: &Kutu, right: bool, cut: u8) -> bool {
+    let n = (high(b) * 0.42) as i32;
+    let a = if right { Kutu { x0: b.x1 + 2, x1: b.x1 + n, ..*b } } else { Kutu { x0: b.x0 - n, x1: b.x0 - 2, ..*b } };
+    a.x1 >= a.x0 && blobs(g, w, a, &[], cut).iter().any(|q| q.y1 as f64 > my(b))
+}
+/// “67'si” kimi zaman “671si” okunur: rakamla harf arasındaki 1, satırın yukarısında kalıyorsa kesme işaretidir.
+fn with_quote(g: &[u8], w: usize, b: Kutu, t: &str, cut: u8) -> Option<String> {
+    let mut c: Vec<char> = t.chars().collect();
+    // Yalnızca sayı ve eki: “m31kg” gibi birimlere dokunulmaz.
+    let at = c.iter().position(|c| c.is_lowercase())?.checked_sub(1)?;
+    if at < 1 || c[at] != '1' || !c[at - 1].is_ascii_digit() || !c[..at].iter().all(|c| c.is_ascii_digit() || "%.,(".contains(*c)) || !c[at + 1..].iter().all(|c| c.is_lowercase() || ".,;)".contains(*c)) { return None }
+    let l = signs(&blobs(g, w, b, &[], cut));
+    let all = join(&l.iter().map(|q| q.0).collect::<Vec<_>>().get(..).filter(|l| !l.is_empty())?.to_vec());
+    if l.len() != c.len() || l[at].0.y1 as f64 > my(&all) + high(&all) * 0.1 { return None }
+    c[at] = '\'';
+    Some(c.into_iter().collect())
+}
+/// “%”, motorun okuduğu sözcüğün içindeyse çoğu kez “96” ya da “0/0” olmuştur. İşaretin solunda ve sağında kalan harfler sayılır; okunan rakama dokunulmaz.
+fn with_percent(g: &[u8], w: usize, b: Kutu, t: &str, cut: u8) -> Option<String> {
+    if !digit(t) || t.contains('%') || !(t.contains("96") || t.contains("0/0")) { return None }
+    let l = signs(&blobs(g, w, b, &[], cut));
+    let at = l.iter().position(|q| is_percent(g, w, &q.0, cut))?;
+    let c: Vec<char> = t.chars().collect();
+    let right = l.len() - at - 1;
+    if at + right >= c.len() || at + right == 0 { return None }
+    let text = |l: &[char]| l.iter().collect::<String>();
+    let (a, mid, z) = (text(&c[..at]), text(&c[at..c.len() - right]), text(&c[c.len() - right..]));
+    (["96", "0/0"].contains(&&mid[..]) && digit(&format!("{a}{z}")) && !cut_short(g, w, &b, right > 0, cut)).then(|| format!("{a}%{z}"))
+}
+/// Harfin kendisi, büyüğüyle küçüğü aynı biçimde olanlar.
+const TWIN: &str = "ısciouvwxzşçöüISCİOUVWXZŞÇÖÜ";
+fn capital(c: char) -> char { match c { 'i' => 'İ', 'ı' => 'I', c => c.to_uppercase().next().unwrap_or(c) } }
+/// Büyüğüyle küçüğü aynı biçimde olan harfleri (S, Ü, İ) motor karıştırır: “SİCİL” yerine “siciL”. Hangisi olduğu boyundan anlaşılır.
+/// Yalnızca küçük sanılan büyütülür. Tersi yapılmaz: tırnaklı yazıda büyük harf, l ve b'den belirgin kısadır; “Sabit” küçük başlıyor sanılır.
+/// Harfler tek tek görünmüyorsa ya da boylar kararsızsa sözcük olduğu gibi kalır.
+fn by_size(g: &[u8], w: usize, l: &mut [(String, [f64; 4])], cut: u8) {
+    let mixed = |c: &[char]| c.iter().any(|c| c.is_lowercase()) && c.iter().skip(1).any(|c| c.is_uppercase());
+    // Yalnız bu sözcüklere bakılır: içinde büyük harf kalmış olanlar; çoğu büyük yazılmış satırda küçük kalanlar.
+    let caps = l.iter().filter(|q| len(&q.0) > 2 && letter(&q.0) && !q.0.chars().any(char::is_lowercase)).count() * 2 > l.len();
+    let asks = |t: &str| { let c: Vec<char> = t.chars().collect(); !digit(t) && !t.contains('/') && ((mixed(&c) && c.iter().filter(|c| c.is_alphabetic()).count() > 3) || (caps && c.len() > 1 && c.iter().all(|c| TWIN.contains(*c)) && c.iter().any(|c| c.is_lowercase()))) };
+    if !l.iter().any(|q| asks(&q.0)) { return }
+    // Sözcüğün harfleri: harf, tabandan gövdesinin ve noktasının üstüne uzaklık, noktası ayrı mı.
+    let look = |t: &str, b: &[f64; 4]| -> Option<Vec<(char, f64, f64, bool)>> {
+        let k = signs(&blobs(g, w, Kutu { x0: b[0] as i32, y0: b[1] as i32 - 1, x1: (b[0] + b[2]) as i32 + 1, y1: (b[1] + b[3]) as i32 + 1 }, &[], cut));
+        if k.len() != len(t) { return None }
+        let feet: Vec<f64> = k.iter().zip(t.chars()).filter(|q| q.1.is_alphanumeric() && !has(&q.1.to_string(), HANGS)).map(|q| q.0.1.y1 as f64).collect();
+        let foot = if feet.is_empty() { return None } else { middle(feet) } + 1.0;
+        Some(t.chars().zip(k).map(|(c, (all, own))| (c, foot - own.y0 as f64, foot - all.y0 as f64, all.y0 < own.y0)).collect())
+    };
+    // Boyu belli olan harfler: büyüğü küçüğüne benzemeyen büyükler ve uzun saplılar.
+    let tall = |k: &[(char, f64, f64, bool)]| k.iter().filter(|q| "bdfhklğ".contains(q.0) && q.0 != 'ğ' || (q.0.is_uppercase() && !TWIN.contains(q.0) && !"ĞJQ".contains(q.0))).map(|q| q.1).collect::<Vec<_>>();
+    let seen: Vec<_> = l.iter().map(|q| look(&q.0, &q.1)).collect();
+    let row: Vec<f64> = seen.iter().flatten().flat_map(|k| tall(k)).collect();
+    for (q, k) in l.iter_mut().zip(&seen) {
+        let Some(k) = k.as_ref().filter(|_| asks(&q.0)) else { continue };
+        let own = tall(k);
+        let cap = middle(if !own.is_empty() { own } else if row.len() > 2 { row.clone() } else { continue });
+        if cap < 9.0 { continue }
+        // Noktası gövdesine yapışmış harfin boyu noktasıyla ölçülür.
+        let big = |q: &(char, f64, f64, bool)| if "iöü".contains(q.0) && !q.3 { (1.14..1.5).contains(&(q.2 / cap)) } else { (0.9..1.25).contains(&(q.1 / cap)) };
+        let c: Vec<char> = q.0.chars().collect();
+        // Kesme işaretinden sonrası ektir, kendi başına değerlendirilir.
+        let end = c.iter().position(|c| "'’".contains(*c)).unwrap_or(c.len());
+        let low: Vec<_> = k[..end].iter().filter(|q| q.0.is_lowercase()).collect();
+        if !low.is_empty() && low.iter().all(|q| TWIN.contains(q.0) && big(q)) {
+            q.0 = c[..end].iter().zip(k).map(|(c, q)| if *c == 'ı' && (q.3 || q.2 > cap * 1.14) { 'İ' } else { capital(*c) }).chain(c[end..].iter().copied()).collect()
+        }
+    }
+}
+/// Küçük harflerin arasındaki büyük ı, aslında l'dir: “YasaI”, “değerIendirme”.
+fn inner_l(t: &str) -> Option<String> {
+    let mut c: Vec<char> = t.chars().collect();
+    let at: Vec<usize> = (2..c.len()).filter(|&i| c[i] == 'I' && c[i - 1].is_lowercase() && c.get(i + 1).is_none_or(|n| "aeıioöuü".contains(*n))).collect();
+    if at.len() != 1 || c.iter().enumerate().any(|(i, c)| !c.is_alphabetic() || (i > 0 && i != at[0] && !c.is_lowercase())) { return None }
+    c[at[0]] = 'l';
+    Some(c.into_iter().collect())
+}
 /// Görüntünün ortası çevresinde döndürür; artı açı, sağdaki noktayı aşağı indirir.
 fn spin((x, y): (f64, f64), w: usize, h: usize, deg: f64) -> (f64, f64) {
     let ((s, c), (cx, cy)) = (deg.to_radians().sin_cos(), (w as f64 / 2.0, h as f64 / 2.0));
@@ -394,6 +641,18 @@ impl Okur {
         }
         // Kutular `near` kadar düzeltilmiş gelir; kalan eğim taban çizgisindedir.
         let slope = if tilt.is_nan() { 0.0 } else { (tilt - near).to_radians().tan() };
+        if near == 0.0 && let Some(cut) = middle_tone(&g) {
+            for q in found.iter_mut().flatten() {
+                let [x, y, w, h] = q.1;
+                let b = Kutu { x0: x as i32, y0: y as i32, x1: (x + w) as i32, y1: (y + h) as i32 };
+                if let Some(t) = with_percent(&g, across, b, &q.0, cut) { q.0 = t }
+                if let Some(t) = with_quote(&g, across, b, &q.0, cut) { q.0 = t }
+            }
+            self.percents(&g, across, down, &mut found, cut)?;
+            self.fill(&g, across, down, &mut found)?;
+            for l in &mut found { by_size(&g, across, l, cut) }
+        }
+        for l in &mut found { for q in l { if let Some(t) = inner_l(&q.0) { q.0 = t } } }
         attach(&mut found);
         let lines = found.into_iter().map(|l| {
             let mut words: Vec<Sozcuk> = vec![];
@@ -422,6 +681,117 @@ impl Okur {
             l
         }).collect();
         Ok(Some((angle, lines)))
+    }
+    /// Windows'un motoru “%18” gibi yüzdelerin çoğunu hiç görmez. İşaret biçiminden bulunur, yanındaki sayıyı Tesseract okur.
+    /// Sayı yalnızca motor eminse ve rakam sayısı görüntüdeki harf sayısını tutuyorsa alınır: yanlış sayı, eksik sayıdan kötüdür.
+    fn percents(&mut self, g: &[u8], w: usize, h: usize, found: &mut Vec<crate::yerlesik::Satir>, cut: u8) -> R<()> {
+        let frame = |b: &[f64; 4]| Kutu { x0: b[0] as i32, y0: b[1] as i32, x1: (b[0] + b[2]) as i32, y1: (b[1] + b[3]) as i32 };
+        let known: Vec<Kutu> = found.iter().flatten().map(|q| frame(&q.1)).collect();
+        let l = blobs(g, w, Kutu { x0: 0, y0: 0, x1: w as i32 - 1, y1: h as i32 - 1 }, &known, cut);
+        let wide_most = l.iter().map(|b| b.x1 - b.x0).filter(|n| *n < 300).max().unwrap_or(0);
+        // Lekenin yakınındakiler; liste soldan sağa sıralıdır.
+        let near = |x0: i32, x1: i32| l[l.partition_point(|b| b.x0 < x0 - wide_most)..].iter().take_while(move |b| b.x0 <= x1).filter(move |b| b.x1 >= x0 && b.x1 - b.x0 < 300);
+        let mut marks: Vec<Kutu> = vec![];
+        for b in l.iter().filter(|b| (10.0..=200.0).contains(&high(b)) && wide(b) <= high(b) * 1.5) {
+            let pad = (high(b) * 0.15) as i32;
+            let all = join(&near(b.x0, b.x1).filter(|q| q.y0 >= b.y0 - pad && q.y1 <= b.y1 + pad).copied().collect::<Vec<_>>());
+            if !marks.contains(&all) && is_percent(g, w, &all, cut) { marks.push(all) }
+        }
+        if marks.is_empty() || marks.len() > 200 { return Ok(()) }
+        self.skip.clear();
+        let mut ready = false;
+        for m in marks {
+            let tall = high(&m);
+            let (gap, more) = ((tall * 0.38) as i32, (tall * 0.5) as i32);
+            let level = |b: &Kutu| b.y0 as f64 >= m.y0 as f64 - tall * 0.3 && b.y1 as f64 <= m.y1 as f64 + tall * 0.4;
+            // İşaretin yanında, okunmuş bir sayı varsa işaret ona eklenir.
+            let side = found.iter_mut().flatten().find_map(|q| { let b = frame(&q.1); if my(&m) < b.y0 as f64 || my(&m) > b.y1 as f64 || high(&b) > tall * 1.6 || q.0.contains('%') { return None }
+                let after = (b.x0 - m.x1).abs() <= gap && q.0.starts_with(|c: char| c.is_ascii_digit());
+                let before = (m.x0 - b.x1).abs() <= gap && q.0.ends_with(|c: char| c.is_ascii_digit());
+                // Sayının öbür ucunda okunmamış bir şey varsa sayı yarımdır.
+                ((after || before) && !cut_short(g, w, &b, after, cut)).then_some((q, b, after)) });
+            if let Some((q, b, after)) = side {
+                q.0 = if after { format!("%{}", q.0) } else { format!("{}%", q.0) };
+                let b = join(&[b, m]);
+                q.1 = [b.x0 as f64, b.y0 as f64, (b.x1 - b.x0) as f64, (b.y1 - b.y0) as f64];
+                continue
+            }
+            let (mut right, mut left) = (vec![m], vec![m]);
+            loop { let end = join(&right); let Some(b) = near(end.x1 + 1, end.x1 + gap).filter(|b| b.x0 > end.x1 && level(b)).min_by_key(|b| b.x0) else { break }; right.push(*b); if right.len() > 14 { break } }
+            loop { let end = join(&left); let Some(b) = near(end.x0 - gap, end.x0 - 1).filter(|b| b.x1 < end.x0 && level(b)).max_by_key(|b| b.x1) else { break }; left.push(*b); if left.len() > 14 { break } }
+            let mut said = [String::new(), String::new()];
+            // Sayının hemen ötesinde başka bir şey varsa sayı yarım kalmış olabilir: “%18” yerine “%1”.
+            let (from, to) = (join(&left).x0, join(&right).x1);
+            let tight = |b: &Kutu| level(b) && ((b.x0 > to && b.x0 - to < more) || (b.x1 < from && from - b.x1 < more));
+            let mut good = right.len() + left.len() > 2 && !near(from - more, to + more).any(tight) && !cut_short(g, w, &join(&right), true, cut) && !cut_short(g, w, &join(&left), false, cut);
+            for (i, side) in [&mut left, &mut right].into_iter().enumerate() {
+                if side.len() == 1 || !good { continue }
+                side.remove(0);
+                side.sort_unstable_by_key(|b| b.x0);
+                let b = join(side);
+                // Pay, yüzde işaretine değmez.
+                let space = (if i == 0 { m.x0 - b.x1 } else { b.x0 - m.x1 } - 1).clamp(0, 4);
+                let r = if ready { Ok(()) } else { self.main.load(g, w, h) }.and_then(|_| self.look(false, b, ROW, if i == 0 { 4 } else { space }, if i == 0 { space } else { 4 }));
+                ready = true;
+                let Ok(r) = r else { self.main = Motor::open(&self.langs)?; return Ok(()) };
+                let r: Vec<_> = r.into_iter().flat_map(|l| l.words).filter(|q| !q.text.trim().is_empty()).collect();
+                let t: String = r.iter().map(|q| q.text.trim()).collect();
+                let t = with_quote(g, w, b, &t, cut).unwrap_or(t);
+                let core = t.trim_matches(['(', ')', '.', ',', ';', ':']);
+                let number = core.split(['\'', '’']).next().unwrap_or("");
+                good = r.iter().all(|q| q.conf >= SURE) && len(&t) == signs(side).len() && digit(number) && number.chars().all(|c| c.is_ascii_digit() || ".,".contains(c)) && if i == 0 { number.len() == core.len() && t.ends_with(|c: char| c.is_ascii_digit()) } else { t.starts_with(|c: char| c.is_ascii_digit()) };
+                let other = self.ask_own(g, w, b, &t);
+                good = good && other == t;
+                said[i] = t;
+            }
+            if !good { continue }
+            let all = join(&[m, join(&left), join(&right)]);
+            let word = (format!("{}%{}", said[0], said[1]), [all.x0 as f64, all.y0 as f64, (all.x1 - all.x0) as f64, (all.y1 - all.y0) as f64]);
+            // Aynı hizadaki en yakın satıra girer; yoksa kendi satırıdır.
+            let away = |l: &crate::yerlesik::Satir| l.iter().map(|q| { let b = frame(&q.1); if my(&all) < b.y0 as f64 || my(&all) > b.y1 as f64 || high(&b) > tall * 2.5 { i32::MAX } else { (b.x0 - all.x1).max(all.x0 - b.x1) } }).min().unwrap_or(i32::MAX);
+            match found.iter_mut().min_by_key(|l| away(l)).filter(|l| (away(l) as f64) < tall * 3.0) {
+                Some(l) => { let at = l.iter().position(|q| q.1[0] > word.1[0]).unwrap_or(l.len()); l.insert(at, word) }
+                None => { let at = found.iter().position(|l| l[0].1[1] > all.y1 as f64).unwrap_or(found.len()); found.insert(at, vec![word]) }
+            }
+        }
+        if ready { self.main.load(&[255; 64], 8, 8)? }
+        Ok(())
+    }
+    /// Yeri, çevresi boş bir kâğıtta tek başına bilgisayarın kendi motoruna sorar. Kısa sayıyı görsün diye üç kez yan yana konur; üçü de aynı okunmalıdır.
+    fn ask_own(&self, g: &[u8], w: usize, b: Kutu, t: &str) -> String {
+        let Some(Some(m)) = &self.own else { return String::new() };
+        let (n, tall) = (wide(&b) as usize, high(&b) as usize);
+        let (edge, step) = (tall * 2, n + tall);
+        let (sw, sh) = (edge * 2 + step * 3, tall + edge * 2);
+        let mut s = vec![255u8; sw * sh];
+        for y in 0..tall { for k in 0..3 { s[(edge + y) * sw + edge + k * step..][..n].copy_from_slice(&g[(b.y0 as usize + y) * w + b.x0 as usize..][..n]) } }
+        let Some((l, _)) = m.read(&s, sw, sh) else { return String::new() };
+        let q: Vec<String> = l.into_iter().flatten().map(|q| q.0).collect();
+        if q.len() == 3 && q[0] == q[1] && q[1] == q[2] { q[0].clone() } else if len(t) == 1 && q.concat() == t.repeat(3) { t.into() } else { format!("?{}", q.join(" ")) }
+    }
+    /// Atlanmış harfi olan yerleri Tesseract'a okutur.
+    fn fill(&mut self, g: &[u8], w: usize, h: usize, found: &mut [crate::yerlesik::Satir]) -> R<()> {
+        let (mut ready, mut left) = (false, 80);
+        self.skip.clear();
+        for l in found.iter_mut() {
+            for (a, z, b) in gaps(g, w, l).into_iter().rev() {
+                let (big, small) = l[a..=z].iter().flat_map(|q| q.0.chars()).fold((0, 0), |n, c| (n.0 + c.is_uppercase() as usize, n.1 + c.is_lowercase() as usize));
+                if left == 0 || big <= small { continue }
+                left -= 1;
+                let r = if ready { Ok(()) } else { self.main.load(g, w, h) }.and_then(|_| self.look(false, b, ROW, 4, 4));
+                ready = true;
+                // Çöken motor yenilenir; bu sayfada başka yere bakılmaz, okunmuş olan kalır.
+                let Ok(r) = r else { self.main = Motor::open(&self.langs)?; return Ok(()) };
+                let new: Vec<_> = r.into_iter().flat_map(|l| l.words).filter(|q| !q.text.trim().is_empty()).collect();
+                let was = l[a..=z].iter().map(|q| &q.0[..]).collect::<Vec<_>>().concat();
+                let text = fuller(&was, &new.iter().map(|q| &q.text[..]).collect::<Vec<_>>());
+                let Some(text) = text.filter(|_| new.iter().all(|q| q.conf >= 90.0)) else { continue };
+                l.splice(a..=z, text.into_iter().zip(new).map(|(t, q)| { let b = q.bbox; (t, [b.x0 as f64, b.y0 as f64, (b.x1 - b.x0) as f64, (b.y1 - b.y0) as f64]) }));
+            }
+        }
+        // Görüntü, sonraki sayfa hazırlanırken durmasın.
+        if ready { self.main.load(&[255; 64], 8, 8)? }
+        Ok(())
     }
     fn attempt(&mut self, show: &mut dyn FnMut(f64) -> Result<Sayfa, Hata>, turn: &mut Option<f64>) -> R<(Sayfa, Vec<Dizi>)> {
         // Önceki sayfanın görüntüleri, yenisi hazırlanırken durmasın.
@@ -891,6 +1261,85 @@ mod hizli {
         assert_eq!((raised(&g, w, &b, "104"), raised(&g, w, &b, "1x4"), raised(&g, w, &b, "14")), (1, 1, 0));
         let flat: Vec<u8> = (0..w * h).map(|i| if (5..35).contains(&(i / w)) && i % w % 10 < 4 { 0 } else { 255 }).collect();
         assert_eq!(raised(&flat, w, &Kutu { x0: 0, y0: 0, x1: 29, y1: 38 }, "104"), 0);
+    }
+    /// Windows'un motoru büyük İ ve Ğ'yi atlayabilir; yeri, kutuların arasında kalan mürekkepten bulunur.
+    #[test]
+    fn skipped_capital_is_found_between_the_boxes() {
+        let (w, h) = (300usize, 60usize);
+        let mut g = vec![250u8; w * h];
+        let mut bar = |x0: usize, x1: usize, y0: usize, y1: usize| for y in y0..y1 { for x in x0..x1 { g[y * w + x] = 20 } };
+        bar(40, 55, 20, 40); bar(58, 61, 20, 40); bar(64, 110, 20, 40); // Ş İ RKET
+        bar(122, 160, 20, 40); bar(163, 166, 20, 40); // VERG İ
+        bar(200, 202, 5, 58); bar(215, 250, 20, 40); // tablo çizgisi ve sözcük
+        let l = [word("Ş", 40.0, 20.0, 14.0, 20.0), word("RKET", 64.0, 20.0, 45.0, 20.0), word("VERG", 122.0, 20.0, 37.0, 20.0), word("NO", 215.0, 20.0, 34.0, 20.0)];
+        assert_eq!(gaps(&g, w, &l).iter().map(|q| (q.0, q.1, q.2.x0, q.2.x1)).collect::<Vec<_>>(), [(0, 1, 40, 110), (2, 2, 122, 166)]);
+        assert!(gaps(&g, w, &l[1..2]).iter().all(|q| q.2.x0 < 64));
+    }
+    /// Çizim: her satır bir sıra, '#' mürekkep; `k` kat büyütülür, çevresine boşluk bırakılır.
+    fn picture(rows: &[&str], k: usize) -> (Vec<u8>, usize) {
+        let w = (rows.iter().map(|r| r.len()).max().unwrap() + 4) * k;
+        let mut g = vec![250u8; w * (rows.len() + 4) * k];
+        for (y, r) in rows.iter().enumerate() { for (x, c) in r.bytes().enumerate() { if c == b'#' { for j in 0..k { for i in 0..k { g[((y + 2) * k + j) * w + (x + 2) * k + i] = 20 } } } } }
+        (g, w)
+    }
+    fn whole(g: &[u8], w: usize) -> Kutu { Kutu { x0: 0, y0: 0, x1: w as i32 - 1, y1: (g.len() / w) as i32 - 1 } }
+    #[test]
+    fn percent_is_known_by_its_shape() {
+        // “2%” ve bitişik “96”
+        let (g, w) = picture(&["###..###...#..", "..#..#.#..#...", "..#..###.#....", "###......#....", "#........#.###", "#.......#..#.#", "###....#...###"], 3);
+        let l = signs(&blobs(&g, w, whole(&g, w), &[], 128));
+        assert_eq!(l.len(), 2);
+        assert!(!is_percent(&g, w, &l[0].0, 128) && is_percent(&g, w, &l[1].0, 128));
+        assert_eq!(with_percent(&g, w, whole(&g, w), "20/0", 128).as_deref(), Some("2%"));
+        assert_eq!(with_percent(&g, w, whole(&g, w), "296", 128).as_deref(), Some("2%"));
+        // Harf sayısı tutmuyorsa rakama dokunulmaz.
+        for t in ["2960", "1296", "2", "2%", "96"] { assert_eq!(with_percent(&g, w, whole(&g, w), t, 128), None, "{t}") }
+        let (g, w) = picture(&["####..###", "#..#.#...", "#..#.#...", "####.####", "...#.#..#", "...###..#", "###..####"], 3);
+        assert!(!is_percent(&g, w, &Kutu { x0: 6, y0: 6, x1: 32, y1: 26 }, 128));
+        assert_eq!(with_percent(&g, w, whole(&g, w), "96", 128), None);
+    }
+    #[test]
+    fn quote_read_as_one_is_mended() {
+        // 7's ve 71s
+        let (g, w) = picture(&["###.#....", "..#.#....", "..#...###", ".#....#..", ".#.....##", ".#....###"], 4);
+        assert_eq!(with_quote(&g, w, whole(&g, w), "71s", 128).as_deref(), Some("7's"));
+        let (g, w) = picture(&["###.#....", "..#.#....", "..#.#.###", ".#..#.#..", ".#..#..##", ".#..#.###"], 4);
+        assert_eq!(with_quote(&g, w, whole(&g, w), "71s", 128), None);
+        // Yanında başka harf olan sayı yarımdır; kesme işareti sayılmaz.
+        let one = Kutu { x0: 8, y0: 8, x1: 19, y1: 31 };
+        assert!(cut_short(&g, w, &one, true, 128) && !cut_short(&g, w, &one, false, 128));
+    }
+    #[test]
+    fn letter_case_follows_the_height() {
+        // L harfi tam boy; iki yanındaki s ya tam boy ya küçük.
+        let big = ["###.#..###", "#...#..#..", "###.#..###", "..#.#....#", "..#.#....#", "###.##.###"];
+        let small = ["....#.....", "....#.....", "###.#..###", "#...#..#..", "..#.#....#", "###.##.###"];
+        for (rows, old, new) in [(&big, "sLs", "SLS"), (&small, "sLs", "sLs"), (&small, "Sls", "Sls")] {
+            let (g, w) = picture(rows, 4);
+            // Kısa sözcük tek başına değişmez; harfleri dörtten az olan simge olabilir.
+            let mut l = vec![word(old, 4.0, 4.0, w as f64 - 9.0, 30.0)];
+            by_size(&g, w, &mut l, 128);
+            assert_eq!(l[0].0, old);
+            let twice = |t: &str| format!("{t}{t}");
+            let rows: Vec<String> = rows.iter().map(|r| format!("{r}..{r}")).collect();
+            let (g, w) = picture(&rows.iter().map(|r| &r[..]).collect::<Vec<_>>(), 4);
+            let mut l = vec![word(&twice(old), 4.0, 4.0, w as f64 - 9.0, 30.0)];
+            by_size(&g, w, &mut l, 128);
+            assert_eq!(l[0].0, twice(new), "{old}");
+        }
+    }
+    #[test]
+    fn capital_i_inside_a_word_is_an_l() {
+        for (old, new) in [("YasaI", Some("Yasal")), ("değerIendirme", Some("değerlendirme")), ("MacIntosh", None), ("TypeII", None), ("SİCİL", None), ("Iğdır", None), ("aI", None)] { assert_eq!(inner_l(old).as_deref(), new, "{old}") }
+    }
+    #[test]
+    fn only_missing_capitals_are_taken() {
+        let f = |old: &str, new: &[&str]| fuller(old, new).map(|l| l.join(" "));
+        assert_eq!(f("ŞRKET", &["ŞİRKET"]).as_deref(), Some("ŞİRKET"));
+        assert_eq!(f("DERVŞOGLU", &["DERVİŞOĞLU"]).as_deref(), Some("DERVİŞOĞLU"));
+        assert_eq!(f("VERGDARES", &["VERGİ", "DAİRESİ"]).as_deref(), Some("VERGİ DAİRESİ"));
+        // Aynı, kısa, başka, rakamlı, küçük harfli ya da çizgiden gelen okuma alınmaz.
+        for (old, new) in [("VERGİ", "VERGİ"), ("VERGİ", "VERG"), ("KİRA", "KATIP"), ("18", "418"), ("NO", "NO2"), ("data", "datatr"), ("İŞLEM", "İİŞLEM"), ("", "İ")] { assert_eq!(f(old, &[new]), None, "{old} {new}") }
     }
     /// Sağa doğru alçalan satır, PDF'te eksi açıdır; ters işaret sayfayı iki kat eğer.
     #[test]
